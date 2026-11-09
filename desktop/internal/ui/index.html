@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>PhotosMove Sync</title>
+  <style>
+    body { font-family: sans-serif; margin: 40px auto; max-width: 640px; color: #1c1c1c; }
+    h1 { font-size: 28px; }
+    .pin { font-size: 48px; letter-spacing: 8px; margin: 12px 0; }
+    input, button { font-size: 16px; padding: 8px 12px; }
+    input { width: 70%; }
+    .muted { color: #666; }
+  </style>
+</head>
+<body>
+  <h1 id="title">PhotosMove</h1>
+  <p id="lead" class="muted"></p>
+  <p id="pin" class="pin">----</p>
+  <p id="state"></p>
+  <form id="form">
+    <input id="path" placeholder="D:\Photos or /Users/me/Photos">
+    <button type="submit" id="save"></button>
+    <button type="button" id="browse"></button>
+  </form>
+  <script>
+    const zh = navigator.language.toLowerCase().startsWith("zh");
+    const t = zh ? {
+      title: "PhotosMove 同步",
+      lead: "在 iPhone 上输入这组 PIN。同步文件夹只由这台电脑上的程序读写。",
+      save: "使用此文件夹",
+      browse: "选择文件夹",
+      waiting: "还没有选择文件夹",
+      running: "正在监听局域网端口 53621"
+    } : {
+      title: "PhotosMove Sync",
+      lead: "Enter this PIN on the iPhone. This program reads and writes only the selected folder.",
+      save: "Use this folder",
+      browse: "Choose folder",
+      waiting: "No folder selected",
+      running: "Listening on LAN port 53621"
+    };
+    document.documentElement.lang = zh ? "zh-CN" : "en";
+    title.textContent = t.title;
+    lead.textContent = t.lead;
+    save.textContent = t.save;
+    browse.textContent = t.browse;
+    async function refresh() {
+      const res = await fetch("/local/status");
+      const data = await res.json();
+      pin.textContent = data.pin || "----";
+      path.value = data.folder || path.value;
+      state.textContent = data.folder ? t.running : t.waiting;
+    }
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      await fetch("/local/folder", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({path: path.value})});
+      refresh();
+    });
+    browse.addEventListener("click", async () => {
+      await fetch("/local/browse", {method: "POST"});
+      refresh();
+    });
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</body>
+</html>

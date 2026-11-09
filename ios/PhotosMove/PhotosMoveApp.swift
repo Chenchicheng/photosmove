@@ -1,0 +1,225 @@
+import Photos
+import SwiftUI
+
+@main
+struct PhotosMoveApp: App {
+    @StateObject private var model = AppModel()
+    var body: some Scene {
+        WindowGroup {
+            RootView(model: model)
+        }
+    }
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var status: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @Published var host = ""
+    @Published var pin = ""
+    @Published var message = ""
+    @Published var assets: [PHAsset] = []
+    @Published var failures: [String] = []
+    @Published var conflicts: [String] = []
+    @Published var transferring = false
+    @Published var paired = (try? Keychain.load()) != nil
+    private var offlineDeletes: [OfflineDelete] = OfflineDelete.load()
+    let client = SyncClient()
+    let review = ReviewStore()
+    private var pairs: [String: PhonePair] = [:]
+
+    var statusText: String {
+        if !paired { return NSLocalizedString("status_unpaired", comment: "") }
+        if transferring { return NSLocalizedString("status_transfer", comment: "") }
+        if !failures.isEmpty { return String(format: NSLocalizedString("status_fail", comment: ""), failures.count) }
+        if !conflicts.isEmpty { return String(format: NSLocalizedString("status_conflict", comment: ""), conflicts.count) }
+        return NSLocalizedString("status_aligned", comment: "")
+    }
+
+    func refreshAccess() async {
+        status = await PhotoLibrary.requestAccess()
+        guard status == .authorized else { return }
+        assets = PhotoLibrary.reviewAssets()
+        _ = PhotoLibrary.changedIdentifiers()
+        PhotoLibrary.saveChangeToken(PHPhotoLibrary.shared().currentChangeToken)
+    }
+
+    func pair() async {
+        do {
+            _ = try await client.pair(host: host, pin: pin)
+            paired = true
+            message = ""
+            await sync()
+        } catch SyncError.code(let code) {
+            message = code == "E_PROTOCOL" ? NSLocalizedString("protocol_mismatch", comment: "") : code
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func confirmDelete(_ ids: [String]) async {
+        var deleted: [String] = []
+        for id in ids {
+            if let pair = pairs[id], !host.isEmpty {
+                do {
+                    try await client.deleteDesktop(host: host, pairId: pair.pairId)
+                } catch SyncError.code("E_DELETE") {
+                    failures.append(id)
+                    continue
+                } catch {
+                    offlineDeletes.append(OfflineDelete(pairId: pair.pairId, hashes: pair.hashes))
+                    OfflineDelete.save(offlineDeletes)
+                }
+            }
+            deleted.append(id)
+        }
+        if deleted.isEmpty { return }
+        do {
+            try await PhotoLibrary.delete(localIdentifiers: deleted)
+            for id in deleted {
+                review.remove(id)
+                pairs[id] = nil
+            }
+            assets = PhotoLibrary.reviewAssets()
+        } catch {
+            failures.append(contentsOf: deleted)
+        }
+    }
+
+    func sync() async {
+        guard paired, status == .authorized, !host.isEmpty else { return }
+        transferring = true
+        defer { transferring = false }
+        var records: [SyncRecord] = []
+        for asset in PhotoLibrary.syncAssets() {
+            let albums = PhotoLibrary.userAlbumTitles(for: asset)
+            records.append(SyncRecord(
+                pairId: pairs[asset.localIdentifier]?.pairId ?? "",
+                present: true,
+                localGeneration: 1,
+                remoteAckedLocalGeneration: 1,
+                appliedRemoteGeneration: 1,
+                resources: [],
+                albumTitles: albums,
+                favorite: asset.isFavorite,
+                creationDate: Int64(asset.creationDate?.timeIntervalSince1970 ?? 0),
+                localKey: asset.localIdentifier,
+                unackedContent: pairs[asset.localIdentifier] == nil,
+                unackedDelete: false,
+                deletedHashes: []
+            ))
+        }
+        for item in offlineDeletes {
+            records.append(SyncRecord(pairId: item.pairId, present: false, localGeneration: 2, remoteAckedLocalGeneration: 1, appliedRemoteGeneration: 1, resources: [], albumTitles: [], favorite: false, creationDate: 0, localKey: "", unackedContent: false, unackedDelete: true, deletedHashes: item.hashes))
+        }
+        do {
+            let actions = try await client.exchange(host: host, records: records)
+            for action in actions {
+                try await apply(action)
+            }
+        } catch SyncError.code(let code) {
+            message = code == "E_PROTOCOL" ? NSLocalizedString("protocol_mismatch", comment: "") : code
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func apply(_ action: SyncAction) async throws {
+        switch action.kind {
+        case "upload":
+            guard let id = action.localKey, let asset = assets.first(where: { $0.localIdentifier == id }) else { return }
+            let exported = try await PhotoLibrary.exportCurrentResources(for: asset)
+            if exported.contains(where: { $0.role == "pairedVideo" }) == false && asset.mediaSubtypes.contains(.photoLive) {
+                failures.append(id)
+                return
+            }
+            try await client.upload(host: host, pairId: action.pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), resources: exported.map { ($0.role, $0.url, $0.sha256, $0.filename) })
+            pairs[id] = PhonePair(pairId: action.pairId, hashes: exported.map { "\($0.role):\($0.sha256)" })
+        case "metadata":
+            guard let id = action.localKey ?? pairs.first(where: { $0.value.pairId == action.pairId })?.key,
+                  let asset = assets.first(where: { $0.localIdentifier == id }) else { return }
+            try await client.metadata(host: host, pairId: action.pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), favorite: asset.isFavorite, creationDate: Int64(asset.creationDate?.timeIntervalSince1970 ?? 0))
+        case "conflict_split":
+            conflicts.append(action.pairId)
+        case "delete_desktop":
+            try await client.deleteDesktop(host: host, pairId: action.pairId)
+            offlineDeletes.removeAll { $0.pairId == action.pairId }
+            OfflineDelete.save(offlineDeletes)
+            try await client.ack(host: host, pairId: action.pairId)
+        case "delete_phone":
+            try await PhotoLibrary.delete(localIdentifiers: pairs.filter { $0.value.pairId == action.pairId }.map(\.key))
+            try await client.ack(host: host, pairId: action.pairId)
+        default:
+            break
+        }
+    }
+}
+
+struct PhonePair {
+    var pairId: String
+    var hashes: [String]
+}
+
+struct OfflineDelete: Codable {
+    var pairId: String
+    var hashes: [String]
+
+    static func load() -> [OfflineDelete] {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("offline-deletes.json")
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([OfflineDelete].self, from: data)) ?? []
+    }
+
+    static func save(_ items: [OfflineDelete]) {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(items) {
+            try? data.write(to: dir.appendingPathComponent("offline-deletes.json"))
+        }
+    }
+}
+
+struct RootView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Group {
+            if model.status != .authorized {
+                VStack(spacing: 16) {
+                    Text(NSLocalizedString("perm_title", comment: "")).font(.title2)
+                    Text(NSLocalizedString("perm_body", comment: ""))
+                    Button(NSLocalizedString("perm_button", comment: "")) { Task { await model.refreshAccess() } }
+                }
+                .padding()
+            } else if !model.paired {
+                pairForm
+            } else {
+                ReviewView(assets: model.assets, statusText: model.statusText, store: model.review) { ids in
+                    Task { await model.confirmDelete(ids) }
+                }
+            }
+        }
+        .task { await model.refreshAccess() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { Task { await model.sync() } }
+        }
+        .onReceive(model.client.$discoveredHost) { host in
+            if model.host.isEmpty, let host { model.host = host }
+        }
+        .task { model.client.startDiscovery() }
+    }
+
+    private var pairForm: some View {
+        VStack(spacing: 12) {
+            Text(NSLocalizedString("pair_title", comment: "")).font(.title2)
+            Text(NSLocalizedString("pair_body", comment: ""))
+            TextField(NSLocalizedString("pair_host", comment: ""), text: $model.host)
+                .textFieldStyle(.roundedBorder)
+            TextField(NSLocalizedString("pair_pin", comment: ""), text: $model.pin)
+                .textFieldStyle(.roundedBorder)
+            Button(NSLocalizedString("pair_button", comment: "")) { Task { await model.pair() } }
+            if !model.message.isEmpty { Text(model.message).foregroundStyle(.red) }
+        }
+        .padding()
+    }
+}
