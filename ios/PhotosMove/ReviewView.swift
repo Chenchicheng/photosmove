@@ -133,6 +133,12 @@ final class ReviewStore: ObservableObject {
         save()
     }
 
+    func promote(_ ids: [String]) {
+        state.order = ids
+        state.cursor = ids.first
+        save()
+    }
+
     func clearMarks(_ ids: [String]) {
         let dropping = Set(ids)
         for id in ids {
@@ -239,16 +245,15 @@ struct ReviewView: View {
                 let cardW = geo.size.width - 64
                 let cardH = min(geo.size.height * 0.56, 520)
                 ZStack {
-                    ForEach([-1, 0, 1], id: \.self) { delta in
-                        let item = index + delta
-                        if queue.indices.contains(item) {
-                            AssetPage(asset: queue[item])
-                                .id(queue[item].localIdentifier)
-                                .frame(width: cardW, height: cardH)
-                                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                                .offset(x: CGFloat(delta) * (cardW + 18) + (delta == 0 ? cardX : 0), y: delta == 0 ? dragOffset - 18 : -18)
-                                .rotationEffect(.degrees(delta == 0 ? cardTilt : 0))
-                        }
+                    ForEach(fanItems, id: \.asset.localIdentifier) { item in
+                        let pose = fanPose(delta: item.delta)
+                        AssetPage(asset: item.asset)
+                            .frame(width: cardW, height: cardH)
+                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                            .scaleEffect(pose.scale)
+                            .rotationEffect(.degrees(pose.rotation))
+                            .offset(x: pose.x, y: pose.y)
+                            .zIndex(pose.z)
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -417,11 +422,43 @@ struct ReviewView: View {
         .highPriorityGesture(TapGesture().onEnded { openStack() })
     }
 
+    private struct FanItem {
+        var delta: Int
+        var asset: PHAsset
+    }
+
+    private var fanItems: [FanItem] {
+        [-1, 0, 1].compactMap { delta in
+            let item = index + delta
+            guard queue.indices.contains(item) else { return nil }
+            return FanItem(delta: delta, asset: queue[item])
+        }
+    }
+
+    private func fanPose(delta: Int) -> (x: CGFloat, y: CGFloat, rotation: Double, scale: CGFloat, z: Double) {
+        let gap: CGFloat = 112
+        let lift = min(max(-dragOffset / 260, CGFloat(0)), CGFloat(1))
+        var place = CGFloat(delta) + cardX / gap
+        if delta == 1 {
+            place -= lift
+        }
+        let x = place * gap
+        let restY: CGFloat = delta == 0 ? dragOffset : 18 * (1 - lift)
+        let y = restY + abs(place) * 8 - 18
+        let rotation = Double(place) * 16
+        let scale: CGFloat = 1 - min(abs(place), 1.15) * 0.13
+        let z = 3 - Double(abs(place))
+        return (x, y, rotation, scale, z)
+    }
+
     private func openStack() {
         guard !previewAssets.isEmpty else { return }
         if queue.isEmpty {
             store.clearMarks(categoryIDs)
         }
+        let front = previewAssets.map(\.localIdentifier)
+        let rest = categoryIDs.filter { !front.contains($0) }.shuffled()
+        store.promote(front + rest)
         index = 0
         dragOffset = 0
         cardX = 0
