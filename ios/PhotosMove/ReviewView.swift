@@ -223,24 +223,25 @@ struct ReviewView: View {
 
     private var pagerLayer: some View {
         GeometryReader { geo in
-                let height = geo.size.height
+                let cardW = geo.size.width - 64
+                let cardH = min(geo.size.height * 0.56, 520)
                 ZStack {
                     ForEach([-1, 0, 1], id: \.self) { delta in
                         let item = index + delta
                         if queue.indices.contains(item) {
                             AssetPage(asset: queue[item])
                                 .id(queue[item].localIdentifier)
-                                .frame(width: geo.size.width, height: height)
-                                .offset(x: CGFloat(delta) * geo.size.width + (delta == 0 ? cardX : 0), y: delta == 0 ? dragOffset : 0)
+                                .frame(width: cardW, height: cardH)
+                                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                                .offset(x: CGFloat(delta) * (cardW + 18) + (delta == 0 ? cardX : 0), y: delta == 0 ? dragOffset - 18 : -18)
                                 .rotationEffect(.degrees(delta == 0 ? cardTilt : 0))
                         }
                     }
                 }
-                .frame(width: geo.size.width, height: height)
+                .frame(width: geo.size.width, height: geo.size.height)
                 .contentShape(Rectangle())
-                .gesture(drag(pageHeight: height))
+                .gesture(drag(pageHeight: cardH))
             }
-            .ignoresSafeArea()
     }
 
     private var controlsLayer: some View {
