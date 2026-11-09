@@ -40,8 +40,7 @@ enum PhotoLibrary {
     private static func fetch(includeHidden: Bool) -> [PHAsset] {
         let options = PHFetchOptions()
         options.sortDescriptors = [
-            NSSortDescriptor(key: "creationDate", ascending: false),
-            NSSortDescriptor(key: "localIdentifier", ascending: true)
+            NSSortDescriptor(key: "creationDate", ascending: false)
         ]
         if !includeHidden {
             options.predicate = NSPredicate(format: "hidden == NO")
@@ -52,6 +51,12 @@ enum PhotoLibrary {
             if asset.mediaType == .image || asset.mediaType == .video {
                 assets.append(asset)
             }
+        }
+        assets.sort { lhs, rhs in
+            let left = lhs.creationDate ?? .distantPast
+            let right = rhs.creationDate ?? .distantPast
+            if left != right { return left > right }
+            return lhs.localIdentifier < rhs.localIdentifier
         }
         return assets
     }
