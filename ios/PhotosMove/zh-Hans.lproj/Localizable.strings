@@ -21,6 +21,7 @@
 "mark_delete" = "待删";
 "hint" = "上滑看下一张";
 "empty_photos" = "看完了";
+"open_stack" = "点这三张开始清理";
 "reshuffle" = "再随机";
 "keep_action" = "留下";
 "drop_action" = "不要";

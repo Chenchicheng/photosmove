@@ -161,9 +161,9 @@ struct ReviewView: View {
     @State private var selfieIDs: Set<String> = []
     @State private var motionIDs: Set<String> = []
     @AppStorage("photosmove.guideSeen") private var guideSeen = false
+    @State private var reviewing = false
     @State private var showGuide = false
     @State private var guideStep = 0
-    @State private var reviewing = false
 
     private let settle = Animation.spring(response: 0.42, dampingFraction: 0.86)
 
@@ -179,7 +179,11 @@ struct ReviewView: View {
     var body: some View {
         ZStack {
             Color(red: 0.086, green: 0.094, blue: 0.11).ignoresSafeArea()
-            streamScreen
+            if reviewing {
+                streamScreen
+            } else {
+                entryStack
+            }
             if showGuide {
                 guideOverlay
             }
@@ -257,6 +261,15 @@ struct ReviewView: View {
 
     private var topBar: some View {
         HStack {
+            if reviewing {
+                Button {
+                    withAnimation(settle) { reviewing = false }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.footnote.weight(.bold))
+                        .frame(width: 36, height: 36)
+                }
+            }
             filterMenu
             Spacer()
             if !queue.isEmpty {
@@ -324,6 +337,51 @@ struct ReviewView: View {
             DispatchQueue.main.async {
                 selfieIDs = selfies
                 motionIDs = motion
+            }
+        }
+    }
+
+    private var entryStack: some View {
+        VStack(spacing: 0) {
+            topBar
+            Spacer()
+            stackPreview
+            Text(queue.isEmpty ? NSLocalizedString("empty_photos", comment: "") : NSLocalizedString("open_stack", comment: ""))
+                .font(.footnote)
+                .foregroundStyle(cream.opacity(0.62))
+                .padding(.top, 28)
+            Spacer()
+            pendingBadge
+                .padding(.bottom, 28)
+        }
+    }
+
+    private var stackPreview: some View {
+        ZStack {
+            stackCard(0, rotation: -12, shift: CGSize(width: -86, height: 18))
+            stackCard(1, rotation: 11, shift: CGSize(width: 90, height: 10))
+            stackCard(2, rotation: 0, shift: .zero)
+        }
+        .frame(height: 340)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !queue.isEmpty else { return }
+            index = 0
+            withAnimation(settle) { reviewing = true }
+        }
+    }
+
+    private func stackCard(_ offset: Int, rotation: Double, shift: CGSize) -> some View {
+        Group {
+            if queue.indices.contains(offset) {
+                AssetPage(asset: queue[offset])
+                    .frame(width: 188, height: 250)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(cream, lineWidth: 6))
+                    .shadow(color: .black.opacity(0.28), radius: 16, y: 10)
+                    .rotationEffect(.degrees(rotation))
+                    .offset(shift)
+                    .zIndex(offset == 2 ? 1 : 0)
             }
         }
     }
