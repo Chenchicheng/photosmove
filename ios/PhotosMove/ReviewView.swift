@@ -133,6 +133,15 @@ final class ReviewStore: ObservableObject {
         save()
     }
 
+    func clearMarks(_ ids: [String]) {
+        let dropping = Set(ids)
+        for id in ids {
+            state.marks[id] = nil
+        }
+        state.pendingOrder.removeAll { dropping.contains($0) }
+        save()
+    }
+
     func reshuffle(_ assets: [PHAsset]) {
         state.order = assets.map(\.localIdentifier).shuffled()
         state.cursor = state.order.first
@@ -352,7 +361,9 @@ struct ReviewView: View {
             topBar
             Spacer()
             stackPreview
-            Text(queue.isEmpty ? NSLocalizedString("empty_photos", comment: "") : NSLocalizedString("open_stack", comment: ""))
+            Button(queue.isEmpty ? NSLocalizedString("empty_photos", comment: "") : NSLocalizedString("open_stack", comment: "")) {
+                openStack()
+            }
                 .font(.footnote)
                 .foregroundStyle(cream.opacity(0.62))
                 .padding(.top, 28)
@@ -403,17 +414,30 @@ struct ReviewView: View {
         .frame(height: 360)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .onTapGesture {
-            guard !queue.isEmpty else { return }
-            index = 0
-            withAnimation(settle) { reviewing = true }
+        .highPriorityGesture(TapGesture().onEnded { openStack() })
+    }
+
+    private func openStack() {
+        guard !previewAssets.isEmpty else { return }
+        if queue.isEmpty {
+            store.clearMarks(categoryIDs)
         }
+        index = 0
+        dragOffset = 0
+        cardX = 0
+        cardTilt = 0
+        withAnimation(settle) { reviewing = true }
+    }
+
+    private var categoryIDs: [String] {
+        assets.filter { filter.includes($0, selfies: selfieIDs, motion: motionIDs) }.map(\.localIdentifier)
     }
 
     private func stackCard(_ offset: Int, rotation: Double, shift: CGSize) -> some View {
         Group {
             if previewAssets.indices.contains(offset) {
                 AssetPage(asset: previewAssets[offset])
+                    .allowsHitTesting(false)
                     .frame(width: 188, height: 250)
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(cream, lineWidth: 6))
