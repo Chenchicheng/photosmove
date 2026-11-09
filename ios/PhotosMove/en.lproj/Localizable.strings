@@ -38,4 +38,5 @@
 "guide_3_body" = "Use the top control to see only videos. Tap the count at the bottom to confirm before a photo leaves your library.";
 "guide_next" = "Continue";
 "guide_start" = "Start";
+"icloud_downloading" = "Downloading from iCloud";
 "protocol_mismatch" = "The desktop program uses a different protocol version.";

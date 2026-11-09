@@ -209,17 +209,25 @@ struct ReviewView: View {
                             .foregroundStyle(.white.opacity(0.78))
                             .padding(.bottom, 14)
                     }
-                    HStack(spacing: 28) {
+                    if !store.state.pendingOrder.isEmpty {
+                        Button {
+                            showConfirm = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "trash")
+                                    .font(.caption.weight(.semibold))
+                                Text(String(store.state.pendingOrder.count))
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.ultraThinMaterial, in: Capsule())
+                        }
+                        .padding(.bottom, 16)
+                    }
+                    HStack(spacing: 36) {
                         roundAction(symbol: "xmark", title: NSLocalizedString("drop_action", comment: "")) {
                             markCurrent(.pendingDelete)
-                        }
-                        if !store.state.pendingOrder.isEmpty {
-                            Button(String(store.state.pendingOrder.count)) {
-                                showConfirm = true
-                            }
-                            .font(.footnote.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                            .background(.ultraThinMaterial, in: Circle())
                         }
                         roundAction(symbol: "checkmark", title: NSLocalizedString("keep_action", comment: "")) {
                             markCurrent(.keep)
@@ -463,40 +471,88 @@ struct AssetPage: View {
     let asset: PHAsset
     @State private var player: AVPlayer?
     @State private var image: UIImage?
+    @State private var cloudProgress: Double?
+    @State private var requestID: PHImageRequestID?
 
     var body: some View {
-        Group {
+        ZStack {
             if asset.mediaType == .video, let player {
                 VideoPlayer(player: player).onAppear { player.play() }.onTapGesture { toggle(player) }
             } else if let image {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else {
-                ProgressView()
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(.horizontal, 12)
+                    .padding(.top, 108)
+                    .padding(.bottom, 168)
+            }
+            if image == nil && player == nil {
+                VStack(spacing: 12) {
+                    if let cloudProgress {
+                        ProgressView(value: cloudProgress)
+                            .frame(width: 120)
+                        Text(NSLocalizedString("icloud_downloading", comment: ""))
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.75))
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
         .onAppear(perform: load)
-        .onDisappear { player?.pause() }
+        .onDisappear {
+            player?.pause()
+            if let requestID {
+                PHImageManager.default().cancelImageRequest(requestID)
+            }
+        }
     }
 
     private func load() {
+        let manager = PHImageManager.default()
         if asset.mediaType == .video {
             let options = PHVideoRequestOptions()
             options.isNetworkAccessAllowed = true
-            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
-                guard let avAsset else { return }
-                try? AVAudioSession.sharedInstance().setCategory(.ambient)
-                let item = AVPlayerItem(asset: avAsset)
-                DispatchQueue.main.async { player = AVPlayer(playerItem: item) }
+            options.deliveryMode = .automatic
+            options.progressHandler = { progress, _, _, _ in
+                DispatchQueue.main.async { cloudProgress = progress }
+            }
+            requestID = manager.requestPlayerItem(forVideo: asset, options: options) { item, info in
+                DispatchQueue.main.async {
+                    let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
+                    if let item {
+                        try? AVAudioSession.sharedInstance().setCategory(.ambient)
+                        player = AVPlayer(playerItem: item)
+                        cloudProgress = nil
+                    } else if inCloud {
+                        cloudProgress = cloudProgress ?? 0
+                    }
+                }
             }
             return
         }
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = true
-        options.deliveryMode = .highQualityFormat
-        PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 1200, height: 1200), contentMode: .aspectFit, options: options) { img, _ in
-            image = img
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.progressHandler = { progress, _, _, _ in
+            DispatchQueue.main.async { cloudProgress = progress }
+        }
+        let scale = UIScreen.main.scale
+        let target = CGSize(width: UIScreen.main.bounds.width * scale, height: UIScreen.main.bounds.height * scale)
+        requestID = manager.requestImage(for: asset, targetSize: target, contentMode: .aspectFit, options: options) { img, info in
+            DispatchQueue.main.async {
+                let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
+                if let img {
+                    image = img
+                    if !degraded { cloudProgress = nil }
+                } else if inCloud {
+                    cloudProgress = cloudProgress ?? 0
+                }
+            }
         }
     }
 

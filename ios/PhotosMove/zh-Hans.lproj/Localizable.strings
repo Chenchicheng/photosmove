@@ -38,4 +38,5 @@
 "guide_3_body" = "顶部可以只看视频。底部出现待删除数量后，点开确认，照片才会从相册消失。";
 "guide_next" = "继续";
 "guide_start" = "开始";
+"icloud_downloading" = "正在从 iCloud 下载";
 "protocol_mismatch" = "桌面程序的协议版本不一致。";
