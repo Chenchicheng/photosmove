@@ -33,6 +33,18 @@ enum PhotoLibrary {
         fetch(includeHidden: true)
     }
 
+    static func selfieIdentifiers() -> Set<String> {
+        guard let album = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumSelfPortraits, options: nil).firstObject else {
+            return []
+        }
+        let result = PHAsset.fetchAssets(in: album, options: nil)
+        var ids = Set<String>()
+        result.enumerateObjects { asset, _, _ in
+            ids.insert(asset.localIdentifier)
+        }
+        return ids
+    }
+
     static func reviewAssets() -> [PHAsset] {
         fetch(includeHidden: false)
     }

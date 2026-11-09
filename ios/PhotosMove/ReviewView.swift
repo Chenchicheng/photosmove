@@ -6,20 +6,58 @@ import SwiftUI
 import UIKit
 
 enum StreamFilter: String, CaseIterable, Identifiable {
-    case all, photos, videos
+    case all, photos, videos, screenshots, selfies, live, motion, longPhoto, recent
     var id: String { rawValue }
     var title: String {
         switch self {
         case .all: return NSLocalizedString("filter_all", comment: "")
         case .photos: return NSLocalizedString("filter_photos", comment: "")
         case .videos: return NSLocalizedString("filter_videos", comment: "")
+        case .screenshots: return NSLocalizedString("filter_screenshots", comment: "")
+        case .selfies: return NSLocalizedString("filter_selfies", comment: "")
+        case .live: return NSLocalizedString("filter_live", comment: "")
+        case .motion: return NSLocalizedString("filter_motion", comment: "")
+        case .longPhoto: return NSLocalizedString("filter_long", comment: "")
+        case .recent: return NSLocalizedString("filter_recent", comment: "")
         }
     }
-    func includes(_ asset: PHAsset) -> Bool {
+    var symbol: String {
         switch self {
-        case .all: return true
-        case .photos: return asset.mediaType == .image
-        case .videos: return asset.mediaType == .video
+        case .all: return "square.grid.2x2"
+        case .photos: return "photo"
+        case .videos: return "video"
+        case .screenshots: return "camera.viewfinder"
+        case .selfies: return "person.crop.rectangle"
+        case .live: return "livephoto"
+        case .motion: return "sparkles"
+        case .longPhoto: return "rectangle.portrait"
+        case .recent: return "clock"
+        }
+    }
+    func includes(_ asset: PHAsset, selfies: Set<String>, motion: Set<String>) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .photos:
+            return asset.mediaType == .image
+        case .videos:
+            return asset.mediaType == .video
+        case .screenshots:
+            return asset.mediaSubtypes.contains(.photoScreenshot)
+        case .selfies:
+            return selfies.contains(asset.localIdentifier)
+        case .live:
+            return asset.mediaSubtypes.contains(.photoLive)
+        case .motion:
+            return motion.contains(asset.localIdentifier)
+        case .longPhoto:
+            let width = asset.pixelWidth
+            let height = asset.pixelHeight
+            guard width > 0, height > width else { return false }
+            return height * 10 >= width * 22
+        case .recent:
+            guard let date = asset.creationDate else { return false }
+            return date.timeIntervalSinceNow > -30 * 24 * 60 * 60
         }
     }
 }
@@ -120,6 +158,8 @@ struct ReviewView: View {
     @State private var cardX: CGFloat = 0
     @State private var cardTilt: Double = 0
     @State private var filter: StreamFilter = .photos
+    @State private var selfieIDs: Set<String> = []
+    @State private var motionIDs: Set<String> = []
     @AppStorage("photosmove.guideSeen") private var guideSeen = false
     @State private var showGuide = false
     @State private var guideStep = 0
@@ -130,7 +170,7 @@ struct ReviewView: View {
     private var queue: [PHAsset] {
         let byID = Dictionary(assets.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         return store.state.order.compactMap { byID[$0] }.filter { asset in
-            guard filter.includes(asset) else { return false }
+            guard filter.includes(asset, selfies: selfieIDs, motion: motionIDs) else { return false }
             let mark = store.state.marks[asset.localIdentifier]
             return mark != .keep && mark != .pendingDelete
         }
@@ -147,6 +187,7 @@ struct ReviewView: View {
         .onAppear {
             store.ensureOrder(assets)
             restoreCursor()
+            loadSpecialSets()
             if !guideSeen { showGuide = true }
         }
         .onChange(of: assets.count) { _ in
@@ -201,7 +242,6 @@ struct ReviewView: View {
     private var controlsLayer: some View {
         VStack(spacing: 0) {
             topBar
-            filterRow
             Spacer()
             if queue.isEmpty {
                 emptyState
@@ -217,14 +257,12 @@ struct ReviewView: View {
 
     private var topBar: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(queue.isEmpty ? "" : "\(min(index + 1, queue.count))")
+            filterMenu
+            Spacer()
+            if !queue.isEmpty {
+                Text("\(min(index + 1, queue.count))")
                     .font(.footnote.weight(.semibold))
-                if queue.indices.contains(index), let date = queue[index].creationDate {
-                    Text(date.formatted(date: .abbreviated, time: .omitted))
-                        .font(.caption2)
-                        .foregroundStyle(cream.opacity(0.55))
-                }
+                    .foregroundStyle(cream.opacity(0.55))
             }
             Spacer()
             Menu {
@@ -247,15 +285,47 @@ struct ReviewView: View {
         .padding(.top, 6)
     }
 
-    private var filterRow: some View {
-        HStack(spacing: 18) {
+    private var filterMenu: some View {
+        Menu {
             ForEach(StreamFilter.allCases) { item in
-                Button(item.title) { select(item) }
-                    .font(.footnote.weight(filter == item ? .semibold : .regular))
-                    .foregroundStyle(filter == item ? gold : cream.opacity(0.4))
+                Button {
+                    select(item)
+                } label: {
+                    Label(item.title, systemImage: item.symbol)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+                Text(filter.title)
+                    .font(.subheadline.weight(.medium))
+            }
+            .foregroundStyle(cream)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(cream.opacity(0.1), in: Capsule())
+        }
+    }
+
+    private func loadSpecialSets() {
+        let photos = assets
+        DispatchQueue.global(qos: .utility).async {
+            let selfies = PhotoLibrary.selfieIdentifiers()
+            var motion = Set<String>()
+            for asset in photos where asset.mediaType == .image {
+                let resources = PHAssetResource.assetResources(for: asset)
+                let isMotion = resources.contains { resource in
+                    resource.uniformTypeIdentifier == "com.compuserve.gif"
+                        || resource.originalFilename.lowercased().hasSuffix(".gif")
+                }
+                if isMotion { motion.insert(asset.localIdentifier) }
+            }
+            DispatchQueue.main.async {
+                selfieIDs = selfies
+                motionIDs = motion
             }
         }
-        .padding(.top, 4)
     }
 
     private var emptyState: some View {

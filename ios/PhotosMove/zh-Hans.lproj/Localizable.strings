@@ -29,6 +29,12 @@
 "filter_all" = "全部";
 "filter_photos" = "照片";
 "filter_videos" = "视频";
+"filter_screenshots" = "截屏";
+"filter_selfies" = "自拍";
+"filter_live" = "实况";
+"filter_motion" = "动图";
+"filter_long" = "长图";
+"filter_recent" = "近期";
 "guide_again" = "新手引导";
 "guide_1_title" = "上下滑动";
 "guide_1_body" = "上滑看下一张，下滑回到上一张。左右滑也可以留下或不要。";
