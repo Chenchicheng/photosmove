@@ -134,11 +134,10 @@ enum PhotoLibrary {
             let changes = try PHPhotoLibrary.shared().fetchPersistentChanges(since: token)
             var ids = Set<String>()
             for change in changes {
-                if let details = change.changeDetails(for: .asset) {
-                    ids.formUnion(details.insertedLocalIdentifiers)
-                    ids.formUnion(details.updatedLocalIdentifiers)
-                    ids.formUnion(details.deletedLocalIdentifiers)
-                }
+                let details = try change.changeDetails(for: .asset)
+                ids.formUnion(details.insertedLocalIdentifiers)
+                ids.formUnion(details.updatedLocalIdentifiers)
+                ids.formUnion(details.deletedLocalIdentifiers)
             }
             saveChangeToken(PHPhotoLibrary.shared().currentChangeToken)
             return ids
