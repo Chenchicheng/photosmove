@@ -83,12 +83,12 @@ final class SyncClient: NSObject, ObservableObject, NetServiceBrowserDelegate, N
         return token
     }
 
-    func exchange(host: String, records: [SyncRecord]) async throws -> [SyncAction] {
+    func exchange(host: String, records: [SyncRecord]) async throws -> (actions: [SyncAction], records: [SyncRecord]) {
         let token = try Keychain.load()
         let payload = IndexBody(protocol: 1, records: records)
         let data = try await request(host: host, path: "/v1/index", method: "POST", token: token, encodable: payload)
         let decoded = try JSONDecoder().decode(IndexResponse.self, from: data)
-        return decoded.actions
+        return (decoded.actions, decoded.records)
     }
 
     func deleteDesktop(host: String, pairId: String) async throws {
@@ -196,6 +196,7 @@ private struct IndexBody: Encodable {
 
 private struct IndexResponse: Decodable {
     var actions: [SyncAction]
+    var records: [SyncRecord]
 }
 
 enum Keychain {

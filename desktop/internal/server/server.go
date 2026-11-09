@@ -187,7 +187,12 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, http.StatusInternalServerError, "E_INDEX")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"actions": actions, "records": desktopRecords})
+	refreshed, err := s.desktopRecords()
+	if err != nil {
+		writeCode(w, http.StatusInternalServerError, "E_INDEX")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"actions": actions, "records": refreshed})
 }
 
 func (s *Server) persistPlan(actions []syncdecider.Action, desktopRecords, phoneRecords []syncdecider.Record) error {
@@ -227,6 +232,34 @@ func (s *Server) persistPlan(actions []syncdecider.Action, desktopRecords, phone
 				saved = append(saved, index.SavedResource{Role: resource.Role, SHA256: resource.SHA256, Size: resource.Size, Filename: resource.Filename, RelativePath: action.LocalKey})
 			}
 			if err := s.Store.SavePair(rec, saved, false); err != nil {
+				return err
+			}
+		case syncdecider.KindConflictSplit:
+			rec, ok := desktopByID[action.PairID]
+			if !ok || action.NewPairID == "" {
+				continue
+			}
+			paths, err := s.Store.ResourcePaths(action.PairID)
+			if err != nil {
+				return err
+			}
+			saved := make([]index.SavedResource, 0, len(rec.Resources))
+			for i, resource := range rec.Resources {
+				rel := ""
+				if i < len(paths) {
+					rel = paths[i]
+				}
+				saved = append(saved, index.SavedResource{Role: resource.Role, SHA256: resource.SHA256, Size: resource.Size, Filename: resource.Filename, RelativePath: rel})
+			}
+			rec.PairID = action.NewPairID
+			rec.Present = true
+			rec.LocalGeneration = 1
+			rec.RemoteAckedLocalGeneration = 1
+			rec.AppliedRemoteGeneration = 1
+			if err := s.Store.SavePair(rec, saved, true); err != nil {
+				return err
+			}
+			if err := s.Store.Forget(action.PairID); err != nil {
 				return err
 			}
 		case syncdecider.KindLink:

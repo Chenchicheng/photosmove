@@ -287,6 +287,21 @@ func (s *Store) PutHash(rel string, size, modTime int64, sha string) error {
 	return err
 }
 
+func (s *Store) Forget(pairID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM resources WHERE pair_id = ?`, pairID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM pairs WHERE pair_id = ?`, pairID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) Align(pairID string) error {
 	_, err := s.db.Exec(`UPDATE pairs SET
 		local_generation = local_generation + 1,

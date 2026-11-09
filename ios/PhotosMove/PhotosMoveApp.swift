@@ -112,9 +112,9 @@ final class AppModel: ObservableObject {
             records.append(SyncRecord(pairId: item.pairId, present: false, localGeneration: 2, remoteAckedLocalGeneration: 1, appliedRemoteGeneration: 1, resources: [], albumTitles: [], favorite: false, creationDate: 0, localKey: "", unackedContent: false, unackedDelete: true, deletedHashes: item.hashes))
         }
         do {
-            let actions = try await client.exchange(host: host, records: records)
-            for action in actions {
-                try await apply(action)
+            let result = try await client.exchange(host: host, records: records)
+            for action in result.actions {
+                try await apply(action, desktopRecords: result.records)
             }
         } catch SyncError.code(let code) {
             message = code == "E_PROTOCOL" ? NSLocalizedString("protocol_mismatch", comment: "") : code
@@ -123,9 +123,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func apply(_ action: SyncAction) async throws {
+    private func apply(_ action: SyncAction, desktopRecords: [SyncRecord]) async throws {
         switch action.kind {
-        case "upload":
+        case "upload", "resurrect_desktop":
             guard let id = action.localKey, let asset = assets.first(where: { $0.localIdentifier == id }) else { return }
             let exported = try await PhotoLibrary.exportCurrentResources(for: asset)
             if exported.contains(where: { $0.role == "pairedVideo" }) == false && asset.mediaSubtypes.contains(.photoLive) {
@@ -138,8 +138,29 @@ final class AppModel: ObservableObject {
             guard let id = action.localKey ?? pairs.first(where: { $0.value.pairId == action.pairId })?.key,
                   let asset = assets.first(where: { $0.localIdentifier == id }) else { return }
             try await client.metadata(host: host, pairId: action.pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), favorite: asset.isFavorite, creationDate: Int64(asset.creationDate?.timeIntervalSince1970 ?? 0))
+        case "import", "replace_phone", "resurrect_phone":
+            if action.kind == "replace_phone" {
+                let old = pairs.filter { $0.value.pairId == action.pairId }.map(\.key)
+                if !old.isEmpty { try await PhotoLibrary.delete(localIdentifiers: old) }
+            }
+            let localId = try await importDesktop(action, desktopRecords: desktopRecords)
+            pairs[localId] = PhonePair(pairId: action.kind == "conflict_split" ? (action.newPairId ?? action.pairId) : action.pairId, hashes: [])
+            try await client.ack(host: host, pairId: action.pairId)
         case "conflict_split":
             conflicts.append(action.pairId)
+            if let newID = action.newPairId {
+                _ = try await importDesktop(SyncAction(kind: "import", pairId: newID, newPairId: newID, reboundFrom: nil, localKey: nil, reason: action.reason), desktopRecords: desktopRecords)
+            }
+            if let localId = pairs.first(where: { $0.value.pairId == action.pairId })?.key {
+                try await uploadAsset(localId, pairId: action.pairId)
+            }
+        case "link":
+            if let key = action.localKey {
+                pairs[key] = PhonePair(pairId: action.pairId, hashes: [])
+            }
+            try await client.ack(host: host, pairId: action.pairId)
+        case "ack_delete":
+            try await client.ack(host: host, pairId: action.pairId)
         case "delete_desktop":
             try await client.deleteDesktop(host: host, pairId: action.pairId)
             offlineDeletes.removeAll { $0.pairId == action.pairId }
@@ -151,6 +172,26 @@ final class AppModel: ObservableObject {
         default:
             break
         }
+    }
+
+    private func uploadAsset(_ localId: String, pairId: String) async throws {
+        guard let asset = PhotoLibrary.syncAssets().first(where: { $0.localIdentifier == localId }) else { return }
+        let exported = try await PhotoLibrary.exportCurrentResources(for: asset)
+        try await client.upload(host: host, pairId: pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), resources: exported.map { ($0.role, $0.url, $0.sha256, $0.filename) })
+        pairs[localId] = PhonePair(pairId: pairId, hashes: exported.map { "\($0.role):\($0.sha256)" })
+    }
+
+    private func importDesktop(_ action: SyncAction, desktopRecords: [SyncRecord]) async throws -> String {
+        let record = desktopRecords.first { $0.pairId == action.pairId || $0.localKey == action.localKey }
+        let resources = record?.resources ?? []
+        var files: [(url: URL, filename: String)] = []
+        for resource in resources {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + resource.filename)
+            try await client.download(host: host, pairId: action.pairId, role: resource.role, to: url)
+            files.append((url, resource.filename))
+        }
+        let created = record?.creationDate ?? 0
+        return try await PhotoLibrary.importFiles(files, albums: record?.albumTitles ?? [], favorite: record?.favorite ?? false, creationDate: created == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(created)))
     }
 }
 

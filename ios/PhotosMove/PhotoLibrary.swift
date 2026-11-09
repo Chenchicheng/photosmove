@@ -88,13 +88,18 @@ enum PhotoLibrary {
         return try await [export(image, role: "file")]
     }
 
-    static func importFile(url: URL, filename: String, albums: [String], favorite: Bool, creationDate: Date?) async throws -> String {
-        let ext = (filename as NSString).pathExtension.lowercased()
-        let isVideo = ["mp4", "mov", "avi", "mkv", "3gp", "wmv", "flv", "m4v", "mpeg", "mpg"].contains(ext)
+    static func importFiles(_ files: [(url: URL, filename: String)], albums: [String], favorite: Bool, creationDate: Date?) async throws -> String {
         var localId = ""
         try await perform {
             let request = PHAssetCreationRequest.forAsset()
-            request.addResource(with: isVideo ? .video : .photo, fileURL: url, options: nil)
+            let video = files.first { isVideoName($0.filename) }
+            let image = files.first { !isVideoName($0.filename) }
+            if let image, let video {
+                request.addResource(with: .photo, fileURL: image.url, options: nil)
+                request.addResource(with: .pairedVideo, fileURL: video.url, options: nil)
+            } else if let only = files.first {
+                request.addResource(with: isVideoName(only.filename) ? .video : .photo, fileURL: only.url, options: nil)
+            }
             request.isFavorite = favorite
             request.creationDate = creationDate
             localId = request.placeholderForCreatedAsset?.localIdentifier ?? ""
@@ -141,6 +146,10 @@ enum PhotoLibrary {
             UserDefaults.standard.removeObject(forKey: "photosmove.changeToken")
             return nil
         }
+    }
+
+    private static func isVideoName(_ filename: String) -> Bool {
+        ["mp4", "mov", "avi", "mkv", "3gp", "wmv", "flv", "m4v", "mpeg", "mpg"].contains((filename as NSString).pathExtension.lowercased())
     }
 
     private static func pick(_ resources: [PHAssetResource], edited: [PHAssetResourceType], original: [PHAssetResourceType]) -> PHAssetResource? {
