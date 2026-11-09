@@ -72,14 +72,19 @@ struct ReviewView: View {
     @State private var index = 0
     @State private var showConfirm = false
     @State private var player: AVPlayer?
+    @State private var dragOffset: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
             if assets.indices.contains(index) {
                 AssetPage(asset: assets[index], player: $player)
-                    .gesture(drag)
+                    .offset(y: dragOffset)
+                    .allowsHitTesting(false)
             }
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(drag)
             VStack {
                 HStack {
                     Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
@@ -127,26 +132,41 @@ struct ReviewView: View {
     }
 
     private var drag: some Gesture {
-        DragGesture(minimumDistance: 24).onEnded { value in
-            if value.startLocation.x < 20 && value.translation.width > 0 && abs(value.translation.width) > abs(value.translation.height) { return }
-            let dx = value.translation.width
-            let dy = value.translation.height
-            guard assets.indices.contains(index) else { return }
-            let id = assets[index].localIdentifier
-            if abs(dx) > abs(dy) {
-                if dx < -80 {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                if abs(value.translation.height) >= abs(value.translation.width) {
+                    dragOffset = value.translation.height
+                }
+            }
+            .onEnded { value in
+                if value.startLocation.x < 20 && value.translation.width > 0 && abs(value.translation.width) > abs(value.translation.height) {
+                    dragOffset = 0
+                    return
+                }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard assets.indices.contains(index) else {
+                    dragOffset = 0
+                    return
+                }
+                let id = assets[index].localIdentifier
+                if abs(dy) >= abs(dx) {
+                    if dy < -48 {
+                        advance(1)
+                    } else if dy > 48 {
+                        advance(-1)
+                    }
+                } else if dx < -64 {
                     store.mark(id: id, .pendingDelete)
                     advance(1)
-                } else if dx > 80 {
+                } else if dx > 64 {
                     store.mark(id: id, .keep)
                     advance(1)
                 }
-            } else if dy < -80 {
-                advance(1)
-            } else if dy > 80 {
-                advance(-1)
+                withAnimation(.easeOut(duration: 0.18)) {
+                    dragOffset = 0
+                }
             }
-        }
     }
 
     private func advance(_ delta: Int) {
