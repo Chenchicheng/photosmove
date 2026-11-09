@@ -194,7 +194,6 @@ struct ReviewView: View {
             store.ensureOrder(assets)
             restoreCursor()
             loadSpecialSets()
-            if !guideSeen { showGuide = true }
         }
         .onChange(of: assets.count) { _ in
             store.ensureOrder(assets)
@@ -367,13 +366,42 @@ struct ReviewView: View {
         }
     }
 
+    private var previewAssets: [PHAsset] {
+        let byID = Dictionary(assets.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        let orderedIDs = store.state.order.isEmpty ? assets.map(\.localIdentifier) : store.state.order
+        let ordered = orderedIDs.compactMap { byID[$0] }.filter { filter.includes($0, selfies: selfieIDs, motion: motionIDs) }
+        let fresh = ordered.filter {
+            let mark = store.state.marks[$0.localIdentifier]
+            return mark != .keep && mark != .pendingDelete
+        }
+        var picked: [PHAsset] = []
+        for asset in fresh where picked.count < 3 {
+            picked.append(asset)
+        }
+        if picked.count < 3 {
+            for asset in ordered where picked.count < 3 {
+                if !picked.contains(where: { $0.localIdentifier == asset.localIdentifier }) {
+                    picked.append(asset)
+                }
+            }
+        }
+        return picked
+    }
+
     private var stackPreview: some View {
         ZStack {
-            stackCard(0, rotation: -12, shift: CGSize(width: -86, height: 18))
-            stackCard(1, rotation: 11, shift: CGSize(width: 90, height: 10))
-            stackCard(2, rotation: 0, shift: .zero)
+            if assets.isEmpty {
+                ProgressView().tint(cream)
+            } else if previewAssets.isEmpty {
+                Text(NSLocalizedString("empty_photos", comment: ""))
+            } else {
+                stackCard(0, rotation: -12, shift: CGSize(width: -92, height: 16))
+                stackCard(1, rotation: 12, shift: CGSize(width: 96, height: 8))
+                stackCard(2, rotation: -2, shift: .zero)
+            }
         }
-        .frame(height: 340)
+        .frame(height: 360)
+        .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
         .onTapGesture {
             guard !queue.isEmpty else { return }
@@ -384,8 +412,8 @@ struct ReviewView: View {
 
     private func stackCard(_ offset: Int, rotation: Double, shift: CGSize) -> some View {
         Group {
-            if queue.indices.contains(offset) {
-                AssetPage(asset: queue[offset])
+            if previewAssets.indices.contains(offset) {
+                AssetPage(asset: previewAssets[offset])
                     .frame(width: 188, height: 250)
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(cream, lineWidth: 6))
