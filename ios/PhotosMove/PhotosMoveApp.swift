@@ -227,12 +227,16 @@ struct RootView: View {
     var body: some View {
         Group {
             if model.status != .authorized {
-                VStack(spacing: 16) {
-                    Text(NSLocalizedString("perm_title", comment: "")).font(.title2)
+                VStack(spacing: 20) {
+                    Text(NSLocalizedString("perm_title", comment: ""))
+                        .font(.title2.weight(.semibold))
                     Text(NSLocalizedString("perm_body", comment: ""))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
                     Button(NSLocalizedString("perm_button", comment: "")) { Task { await model.refreshAccess() } }
+                        .buttonStyle(.borderedProminent)
                 }
-                .padding()
+                .padding(28)
             } else {
                 ReviewView(assets: model.assets, statusText: model.statusText, store: model.review, onConfirm: { ids in
                     Task { await model.confirmDelete(ids) }
@@ -251,16 +255,23 @@ struct RootView: View {
     }
 
     private var pairForm: some View {
-        VStack(spacing: 12) {
-            Text(NSLocalizedString("pair_title", comment: "")).font(.title2)
-            Text(NSLocalizedString("pair_body", comment: ""))
-            TextField(NSLocalizedString("pair_host", comment: ""), text: $model.host)
-                .textFieldStyle(.roundedBorder)
-            TextField(NSLocalizedString("pair_pin", comment: ""), text: $model.pin)
-                .textFieldStyle(.roundedBorder)
-            Button(NSLocalizedString("pair_button", comment: "")) { Task { await model.pair() } }
-            if !model.message.isEmpty { Text(model.message).foregroundStyle(.red) }
+        NavigationView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(NSLocalizedString("pair_body", comment: ""))
+                    .foregroundStyle(.secondary)
+                TextField(NSLocalizedString("pair_host", comment: ""), text: $model.host)
+                    .textFieldStyle(.roundedBorder)
+                TextField(NSLocalizedString("pair_pin", comment: ""), text: $model.pin)
+                    .textFieldStyle(.roundedBorder)
+                    .keyboardType(.numberPad)
+                Button(NSLocalizedString("pair_button", comment: "")) { Task { await model.pair() } }
+                    .buttonStyle(.borderedProminent)
+                if !model.message.isEmpty { Text(model.message).foregroundStyle(.red) }
+                Spacer()
+            }
+            .padding(24)
+            .navigationTitle(NSLocalizedString("pair_title", comment: ""))
+            .navigationBarTitleDisplayMode(.inline)
         }
-        .padding()
     }
 }

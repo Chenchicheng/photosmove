@@ -19,7 +19,11 @@
 "tray" = "Pending %d";
 "keep" = "Keep";
 "mark_delete" = "Delete";
-"hint" = "Swipe up for next, left to delete, right to keep";
-"empty_photos" = "No photos to clean";
-"pair_entry" = "Pair computer";
+"hint" = "Swipe up for the next photo";
+"empty_photos" = "This round is done";
+"reshuffle" = "Shuffle again";
+"keep_action" = "Keep";
+"drop_action" = "Drop";
+"pending_confirm" = "%d to delete";
+"pair_entry" = "Pair";
 "protocol_mismatch" = "The desktop program uses a different protocol version.";

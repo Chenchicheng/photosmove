@@ -19,7 +19,11 @@
 "tray" = "待删 %d";
 "keep" = "保留";
 "mark_delete" = "待删";
-"hint" = "上滑下一张，左滑待删，右滑保留";
-"empty_photos" = "相册里没有可清理的照片";
-"pair_entry" = "配对电脑";
+"hint" = "上滑看下一张";
+"empty_photos" = "这批已经看完";
+"reshuffle" = "再随机";
+"keep_action" = "留下";
+"drop_action" = "不要";
+"pending_confirm" = "%d 张待删除";
+"pair_entry" = "配对";
 "protocol_mismatch" = "桌面程序的协议版本不一致。";
