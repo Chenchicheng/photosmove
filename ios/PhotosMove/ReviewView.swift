@@ -1,4 +1,4 @@
-import AVFoundation
+﻿import AVFoundation
 import AVKit
 import CoreLocation
 import Photos
@@ -138,13 +138,8 @@ struct ReviewView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(white: 0.24), Color(white: 0.07)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-            if reviewing {
-                reviewScreen
-            } else {
-                homeScreen
-            }
+            Color(red: 0.086, green: 0.094, blue: 0.11).ignoresSafeArea()
+            streamScreen
             if showGuide {
                 guideOverlay
             }
@@ -174,151 +169,135 @@ struct ReviewView: View {
         }
     }
 
-    private var homeScreen: some View {
-        VStack {
-            HStack {
-                Menu {
-                    Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
-                    Button(NSLocalizedString("guide_again", comment: "")) {
-                        guideStep = 0
-                        showGuide = true
+    private var streamScreen: some View {
+        ZStack {
+            pagerLayer
+            controlsLayer
+        }
+    }
+
+    private var pagerLayer: some View {
+        GeometryReader { geo in
+                let height = geo.size.height
+                ZStack {
+                    ForEach([-1, 0, 1], id: \.self) { delta in
+                        let item = index + delta
+                        if queue.indices.contains(item) {
+                            AssetPage(asset: queue[item])
+                                .id(queue[item].localIdentifier)
+                                .frame(width: geo.size.width, height: height)
+                                .offset(x: delta == 0 ? cardX : 0, y: CGFloat(delta) * height + dragOffset)
+                                .rotationEffect(.degrees(delta == 0 ? cardTilt : 0))
+                        }
                     }
-                    Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.bold))
-                        Text(filter.title)
-                        Text("\(queue.count)")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(.white.opacity(0.16), in: Capsule())
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(.white.opacity(0.1), in: Capsule())
                 }
-                Spacer()
+                .frame(width: geo.size.width, height: height)
+                .contentShape(Rectangle())
+                .gesture(drag(pageHeight: height))
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 8)
+            .ignoresSafeArea()
+    }
+
+    private var controlsLayer: some View {
+        VStack(spacing: 0) {
+            topBar
+            filterRow
             Spacer()
             if queue.isEmpty {
-                Text(NSLocalizedString("empty_photos", comment: ""))
-                    .font(.title3)
-            } else {
-                ZStack {
-                    ForEach(Array(queue.prefix(3).enumerated()), id: \.element.localIdentifier) { offset, asset in
-                        let rotation = [-10.0, 8.0, 0.0][offset]
-                        let shift = [CGSize(width: -70, height: 18), CGSize(width: 78, height: 8), .zero][offset]
-                        AssetPage(asset: asset)
-                            .frame(width: 210, height: 280)
-                            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white, lineWidth: 7))
-                            .rotationEffect(.degrees(rotation))
-                            .offset(shift)
-                            .zIndex(offset == 2 ? 1 : 0)
-                    }
-                }
-                .onTapGesture {
-                    withAnimation(settle) { reviewing = true }
+                emptyState
+                Spacer()
+            }
+            pendingBadge
+            if !queue.isEmpty {
+                actionRow
+            }
+        }
+        .foregroundStyle(cream)
+    }
+
+    private var topBar: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(queue.isEmpty ? "" : "\(min(index + 1, queue.count))")
+                    .font(.footnote.weight(.semibold))
+                if queue.indices.contains(index), let date = queue[index].creationDate {
+                    Text(date.formatted(date: .abbreviated, time: .omitted))
+                        .font(.caption2)
+                        .foregroundStyle(cream.opacity(0.55))
                 }
             }
             Spacer()
-            if !store.state.pendingOrder.isEmpty {
-                Button(String(format: NSLocalizedString("pending_confirm", comment: ""), store.state.pendingOrder.count)) {
-                    showConfirm = true
+            Menu {
+                Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
+                Button(NSLocalizedString("undo", comment: "")) { jumpUndo() }
+                    .disabled(store.state.pendingOrder.isEmpty)
+                Button(NSLocalizedString("guide_again", comment: "")) {
+                    guideStep = 0
+                    showGuide = true
                 }
+                Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(cream.opacity(0.8))
+                    .frame(width: 36, height: 36)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+    }
+
+    private var filterRow: some View {
+        HStack(spacing: 18) {
+            ForEach(StreamFilter.allCases) { item in
+                Button(item.title) { select(item) }
+                    .font(.footnote.weight(filter == item ? .semibold : .regular))
+                    .foregroundStyle(filter == item ? gold : cream.opacity(0.4))
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Text(NSLocalizedString("empty_photos", comment: ""))
+                .font(.title3.weight(.medium))
+            Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
                 .font(.footnote)
-                .padding(.bottom, 10)
-            }
-            bottomTabs
-                .padding(.bottom, 18)
+                .foregroundStyle(gold)
         }
-        .foregroundStyle(.white)
     }
 
-    private var reviewScreen: some View {
-        VStack(spacing: 0) {
-            HStack {
-                circleIcon("chevron.left") { withAnimation(settle) { reviewing = false } }
-                Spacer()
-                progressBar
-                    .frame(width: 120)
-                Spacer()
-                Menu {
-                    Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
-                    Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
-                    Button(NSLocalizedString("guide_again", comment: "")) {
-                        guideStep = 0
-                        showGuide = true
+    private var pendingBadge: some View {
+        Group {
+            if !store.state.pendingOrder.isEmpty {
+                Button(action: { showConfirm = true }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash")
+                            .font(.caption2.weight(.semibold))
+                        Text(String(store.state.pendingOrder.count))
+                            .font(.footnote.weight(.semibold))
                     }
-                } label: {
-                    circleIconLabel("ellipsis")
+                    .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.1))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(gold, in: Capsule())
                 }
+                .padding(.bottom, 14)
             }
-            .padding(.horizontal, 18)
-            Text(NSLocalizedString("swipe_up_delete", comment: ""))
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.82))
-                .padding(.top, 16)
-            Spacer()
-            ZStack {
-                if queue.indices.contains(index + 1) {
-                    photoCard(queue[index + 1])
-                        .scaleEffect(0.94)
-                        .offset(y: 18)
-                }
-                if queue.indices.contains(index) {
-                    photoCard(queue[index])
-                        .offset(x: cardX, y: dragOffset)
-                        .rotationEffect(.degrees(cardTilt))
-                        .gesture(drag(pageHeight: 520))
-                }
-            }
-            Spacer()
-            HStack {
-                circleIcon("heart") { markCurrent(.keep) }
-                Spacer()
-                if queue.indices.contains(index) {
-                    MomentLabel(asset: queue[index])
-                }
-                Spacer()
-                circleIcon("arrow.uturn.backward") { jumpUndo() }
-                    .opacity(store.state.pendingOrder.isEmpty ? 0.35 : 1)
-            }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 24)
         }
-        .foregroundStyle(.white)
     }
 
-    private var progressBar: some View {
-        GeometryReader { geo in
-            let fraction = queue.isEmpty ? 0 : CGFloat(index + 1) / CGFloat(queue.count)
-            Capsule()
-                .fill(.white.opacity(0.18))
-                .overlay(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.9)).frame(width: max(8, geo.size.width * fraction))
-                }
-        }
-        .frame(height: 3)
-    }
-
-    private var bottomTabs: some View {
-        HStack(spacing: 0) {
-            tab("photo", title: NSLocalizedString("filter_photos", comment: ""), selected: filter == .photos) {
-                select(.photos)
+    private var actionRow: some View {
+        HStack(spacing: 22) {
+            roundAction(symbol: "xmark", title: NSLocalizedString("drop_action", comment: ""), accent: false) {
+                markCurrent(.pendingDelete)
             }
-            tab("video", title: NSLocalizedString("filter_videos", comment: ""), selected: filter == .videos) {
-                select(.videos)
+            roundAction(symbol: "checkmark", title: NSLocalizedString("keep_action", comment: ""), accent: true) {
+                markCurrent(.keep)
             }
         }
-        .padding(6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .padding(.horizontal, 64)
+        .padding(.bottom, 26)
     }
 
     private func select(_ next: StreamFilter) {
@@ -328,48 +307,12 @@ struct ReviewView: View {
             index = 0
             dragOffset = 0
             cardX = 0
+            cardTilt = 0
         }
     }
 
-    private func tab(_ symbol: String, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: symbol)
-                Text(title).font(.caption2)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(selected ? Color.white.opacity(0.16) : Color.clear, in: Capsule())
-        }
-    }
-
-    private func photoCard(_ asset: PHAsset) -> some View {
-        ZStack(alignment: .topLeading) {
-            AssetPage(asset: asset)
-            if asset.mediaSubtypes.contains(.photoLive) {
-                Text(NSLocalizedString("live_badge", comment: ""))
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.35), in: Capsule())
-                    .padding(12)
-            }
-        }
-        .frame(width: 320, height: 460)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-    }
-
-    private func circleIcon(_ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { circleIconLabel(symbol) }
-            .buttonStyle(SoftPressStyle())
-    }
-
-    private func circleIconLabel(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.body.weight(.semibold))
-            .frame(width: 52, height: 52)
-            .background(.white.opacity(0.08), in: Circle())
-    }
+    private var cream: Color { Color(red: 0.96, green: 0.93, blue: 0.86) }
+    private var gold: Color { Color(red: 0.79, green: 0.60, blue: 0.24) }
 
     private var guideSteps: [(String, String)] {
         [
@@ -447,22 +390,24 @@ struct ReviewView: View {
                 let predictedX = value.predictedEndTranslation.width
                 let predictedY = value.predictedEndTranslation.height
                 if abs(dy) >= abs(dx) {
-                    if (dy < -48 || predictedY < -160) && queue.indices.contains(index) {
-                        markCurrent(.pendingDelete)
+                    let previous = index
+                    var nextIndex = index
+                    if (dy < -48 || predictedY < -160) && index + 1 < queue.count {
+                        nextIndex = index + 1
                     } else if (dy > 48 || predictedY > 160) && index > 0 {
+                        nextIndex = index - 1
+                    }
+                    if nextIndex != previous {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(settle) {
-                            index -= 1
-                            dragOffset = 0
-                            cardX = 0
-                            cardTilt = 0
-                        }
-                    } else {
-                        withAnimation(settle) {
-                            dragOffset = 0
-                            cardX = 0
-                            cardTilt = 0
-                        }
+                    }
+                    withAnimation(settle) {
+                        index = nextIndex
+                        dragOffset = 0
+                        cardX = 0
+                        cardTilt = 0
+                    }
+                    if queue.indices.contains(nextIndex) {
+                        store.setCursor(queue[nextIndex].localIdentifier)
                     }
                 } else if dx < -88 || predictedX < -260 {
                     markCurrent(.pendingDelete)
@@ -490,9 +435,9 @@ struct ReviewView: View {
         let dropping = mark == .pendingDelete
         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
             if dropping {
-                dragOffset = -640
-                cardX = 0
-                cardTilt = -4
+                cardX = -420
+                dragOffset = 0
+                cardTilt = -6
             } else {
                 cardX = 420
                 dragOffset = 0
@@ -524,16 +469,17 @@ struct ReviewView: View {
         }
     }
 
-    private func roundAction(symbol: String, title: String, action: @escaping () -> Void) -> some View {
+    private func roundAction(symbol: String, title: String, accent: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 8) {
                 Image(systemName: symbol)
                     .font(.title3.weight(.semibold))
-                    .frame(width: 64, height: 64)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .foregroundStyle(accent ? Color(red: 0.09, green: 0.09, blue: 0.1) : cream)
+                    .frame(width: 62, height: 62)
+                    .background(accent ? gold : cream.opacity(0.08), in: Circle())
                 Text(title)
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.82))
+                    .foregroundStyle(cream.opacity(0.78))
             }
         }
         .buttonStyle(SoftPressStyle())
