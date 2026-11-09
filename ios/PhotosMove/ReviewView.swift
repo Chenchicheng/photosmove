@@ -2,6 +2,26 @@ import AVFoundation
 import AVKit
 import Photos
 import SwiftUI
+import UIKit
+
+enum StreamFilter: String, CaseIterable, Identifiable {
+    case all, photos, videos
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: return NSLocalizedString("filter_all", comment: "")
+        case .photos: return NSLocalizedString("filter_photos", comment: "")
+        case .videos: return NSLocalizedString("filter_videos", comment: "")
+        }
+    }
+    func includes(_ asset: PHAsset) -> Bool {
+        switch self {
+        case .all: return true
+        case .photos: return asset.mediaType == .image
+        case .videos: return asset.mediaType == .video
+        }
+    }
+}
 
 enum ReviewMark: String, Codable {
     case unseen
@@ -96,10 +116,16 @@ struct ReviewView: View {
     @State private var index = 0
     @State private var showConfirm = false
     @State private var dragOffset: CGFloat = 0
+    @State private var cardX: CGFloat = 0
+    @State private var cardTilt: Double = 0
+    @State private var filter: StreamFilter = .all
+
+    private let settle = Animation.spring(response: 0.42, dampingFraction: 0.86)
 
     private var queue: [PHAsset] {
         let byID = Dictionary(assets.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         return store.state.order.compactMap { byID[$0] }.filter { asset in
+            guard filter.includes(asset) else { return false }
             let mark = store.state.marks[asset.localIdentifier]
             return mark != .keep && mark != .pendingDelete
         }
@@ -121,7 +147,8 @@ struct ReviewView: View {
                         AssetPage(asset: queue[index])
                             .id(queue[index].localIdentifier)
                             .frame(width: geo.size.width, height: height)
-                            .offset(y: dragOffset)
+                            .offset(x: cardX, y: dragOffset)
+                            .rotationEffect(.degrees(cardTilt))
                     }
                     if queue.indices.contains(index + 1) {
                         AssetPage(asset: queue[index + 1])
@@ -152,6 +179,8 @@ struct ReviewView: View {
                 .font(.subheadline)
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
+                filterControl
+                    .padding(.horizontal, 20)
                 Spacer()
                 if queue.isEmpty {
                     VStack(spacing: 16) {
@@ -218,33 +247,82 @@ struct ReviewView: View {
         }
     }
 
+    private var filterControl: some View {
+        HStack(spacing: 0) {
+            ForEach(StreamFilter.allCases) { item in
+                Button(item.title) {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(settle) {
+                        filter = item
+                        index = 0
+                        dragOffset = 0
+                        cardX = 0
+                        cardTilt = 0
+                    }
+                }
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(filter == item ? Color.white : Color.clear, in: Capsule())
+                .foregroundStyle(filter == item ? Color.black : Color.white.opacity(0.78))
+            }
+        }
+        .padding(3)
+        .background(.white.opacity(0.14), in: Capsule())
+    }
+
     private func drag(pageHeight: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 8)
+        DragGesture(minimumDistance: 6)
             .onChanged { value in
-                if abs(value.translation.height) >= abs(value.translation.width) {
-                    dragOffset = value.translation.height
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if abs(dy) >= abs(dx) {
+                    let blockedDown = dy > 0 && index == 0
+                    let blockedUp = dy < 0 && index >= max(queue.count - 1, 0)
+                    dragOffset = (blockedDown || blockedUp) ? dy * 0.22 : dy
+                    cardX = 0
+                    cardTilt = 0
+                } else {
+                    cardX = dx
+                    cardTilt = Double(dx / 48)
+                    dragOffset = 0
                 }
             }
             .onEnded { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
-                let vertical = abs(dy) >= abs(dx)
-                var nextIndex = index
-                if vertical && dy < -56 && index + 1 < queue.count {
-                    nextIndex = index + 1
-                } else if vertical && dy > 56 && index > 0 {
-                    nextIndex = index - 1
-                } else if !vertical && queue.indices.contains(index) && dx < -64 {
-                    store.mark(id: queue[index].localIdentifier, .pendingDelete)
-                } else if !vertical && queue.indices.contains(index) && dx > 64 {
-                    store.mark(id: queue[index].localIdentifier, .keep)
-                }
-                withAnimation(.easeOut(duration: 0.22)) {
-                    index = nextIndex
-                    dragOffset = 0
-                }
-                if queue.indices.contains(nextIndex) {
-                    store.setCursor(queue[nextIndex].localIdentifier)
+                let predictedX = value.predictedEndTranslation.width
+                let predictedY = value.predictedEndTranslation.height
+                if abs(dy) >= abs(dx) {
+                    let previous = index
+                    var nextIndex = index
+                    if (dy < -42 || predictedY < -180) && index + 1 < queue.count {
+                        nextIndex = index + 1
+                    } else if (dy > 42 || predictedY > 180) && index > 0 {
+                        nextIndex = index - 1
+                    }
+                    if nextIndex != previous {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                    withAnimation(settle) {
+                        index = nextIndex
+                        dragOffset = 0
+                        cardX = 0
+                        cardTilt = 0
+                    }
+                    if queue.indices.contains(nextIndex) {
+                        store.setCursor(queue[nextIndex].localIdentifier)
+                    }
+                } else if dx < -88 || predictedX < -260 {
+                    markCurrent(.pendingDelete)
+                } else if dx > 88 || predictedX > 260 {
+                    markCurrent(.keep)
+                } else {
+                    withAnimation(settle) {
+                        dragOffset = 0
+                        cardX = 0
+                        cardTilt = 0
+                    }
                 }
             }
     }
@@ -256,8 +334,24 @@ struct ReviewView: View {
 
     private func markCurrent(_ mark: ReviewMark) {
         guard queue.indices.contains(index) else { return }
-        store.mark(id: queue[index].localIdentifier, mark)
-        if index >= queue.count { index = max(queue.count - 1, 0) }
+        let id = queue[index].localIdentifier
+        UIImpactFeedbackGenerator(style: mark == .keep ? .soft : .medium).impactOccurred()
+        let direction: CGFloat = mark == .keep ? 1 : -1
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+            cardX = direction * 520
+            cardTilt = direction * 8
+            dragOffset = 0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                store.mark(id: id, mark)
+                cardX = 0
+                cardTilt = 0
+                if index >= queue.count { index = max(queue.count - 1, 0) }
+            }
+        }
     }
 
     private func reshuffle() {
@@ -274,12 +368,24 @@ struct ReviewView: View {
     }
 
     private func actionButton(_ title: String, filled: Bool, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.body.weight(.semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .background(filled ? Color.white : Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .foregroundStyle(filled ? Color.black : Color.white)
+        Button(action: action) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .background(filled ? Color.white : Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .foregroundStyle(filled ? Color.black : Color.white)
+        }
+        .buttonStyle(SoftPressStyle())
+    }
+}
+
+struct SoftPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
 

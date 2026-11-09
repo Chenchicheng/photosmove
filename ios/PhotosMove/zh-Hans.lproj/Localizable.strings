@@ -26,4 +26,7 @@
 "drop_action" = "不要";
 "pending_confirm" = "%d 张待删除";
 "pair_entry" = "配对";
+"filter_all" = "全部";
+"filter_photos" = "照片";
+"filter_videos" = "视频";
 "protocol_mismatch" = "桌面程序的协议版本不一致。";

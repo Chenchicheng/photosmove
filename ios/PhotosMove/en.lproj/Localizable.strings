@@ -26,4 +26,7 @@
 "drop_action" = "Drop";
 "pending_confirm" = "%d to delete";
 "pair_entry" = "Pair";
+"filter_all" = "All";
+"filter_photos" = "Photos";
+"filter_videos" = "Videos";
 "protocol_mismatch" = "The desktop program uses a different protocol version.";
