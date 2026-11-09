@@ -227,7 +227,7 @@ struct ReviewView: View {
                             AssetPage(asset: queue[item])
                                 .id(queue[item].localIdentifier)
                                 .frame(width: geo.size.width, height: height)
-                                .offset(x: delta == 0 ? cardX : 0, y: CGFloat(delta) * height + dragOffset)
+                                .offset(x: CGFloat(delta) * geo.size.width + (delta == 0 ? cardX : 0), y: delta == 0 ? dragOffset : 0)
                                 .rotationEffect(.degrees(delta == 0 ? cardTilt : 0))
                         }
                     }
@@ -442,16 +442,17 @@ struct ReviewView: View {
             .onChanged { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
-                if abs(dy) >= abs(dx) {
-                    let blockedDown = dy > 0 && index == 0
-                    let blockedUp = dy < 0 && index >= max(queue.count - 1, 0)
-                    dragOffset = (blockedDown || blockedUp) ? dy * 0.22 : dy
-                    cardX = 0
+                if abs(dx) > abs(dy) {
+                    let blockedRight = dx > 0 && index == 0
+                    let blockedLeft = dx < 0 && index >= max(queue.count - 1, 0)
+                    cardX = (blockedRight || blockedLeft) ? dx * 0.22 : dx
+                    dragOffset = 0
                     cardTilt = 0
                 } else {
-                    cardX = dx
-                    cardTilt = Double(dx / 48)
-                    dragOffset = 0
+                    let blockedDown = dy > 0 && store.state.pendingOrder.isEmpty
+                    dragOffset = blockedDown ? dy * 0.22 : dy
+                    cardX = 0
+                    cardTilt = 0
                 }
             }
             .onEnded { value in
@@ -459,12 +460,12 @@ struct ReviewView: View {
                 let dy = value.translation.height
                 let predictedX = value.predictedEndTranslation.width
                 let predictedY = value.predictedEndTranslation.height
-                if abs(dy) >= abs(dx) {
+                if abs(dx) > abs(dy) {
                     let previous = index
                     var nextIndex = index
-                    if (dy < -48 || predictedY < -160) && index + 1 < queue.count {
+                    if (dx < -48 || predictedX < -160) && index + 1 < queue.count {
                         nextIndex = index + 1
-                    } else if (dy > 48 || predictedY > 160) && index > 0 {
+                    } else if (dx > 48 || predictedX > 160) && index > 0 {
                         nextIndex = index - 1
                     }
                     if nextIndex != previous {
@@ -479,10 +480,11 @@ struct ReviewView: View {
                     if queue.indices.contains(nextIndex) {
                         store.setCursor(queue[nextIndex].localIdentifier)
                     }
-                } else if dx < -88 || predictedX < -260 {
+                } else if dy < -56 || predictedY < -180 {
                     markCurrent(.pendingDelete)
-                } else if dx > 88 || predictedX > 260 {
-                    markCurrent(.keep)
+                } else if (dy > 72 || predictedY > 200) && !store.state.pendingOrder.isEmpty {
+                    withAnimation(settle) { dragOffset = 0 }
+                    jumpUndo()
                 } else {
                     withAnimation(settle) {
                         dragOffset = 0
@@ -505,9 +507,9 @@ struct ReviewView: View {
         let dropping = mark == .pendingDelete
         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
             if dropping {
-                cardX = -420
-                dragOffset = 0
-                cardTilt = -6
+                dragOffset = -720
+                cardX = 0
+                cardTilt = -3
             } else {
                 cardX = 420
                 dragOffset = 0
