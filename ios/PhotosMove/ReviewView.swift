@@ -71,20 +71,39 @@ struct ReviewView: View {
     var onPair: () -> Void
     @State private var index = 0
     @State private var showConfirm = false
-    @State private var player: AVPlayer?
     @State private var dragOffset: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
-            if assets.indices.contains(index) {
-                AssetPage(asset: assets[index], player: $player)
-                    .offset(y: dragOffset)
-                    .allowsHitTesting(false)
-            }
-            Color.clear
+            GeometryReader { geo in
+                let height = geo.size.height
+                ZStack {
+                    if assets.indices.contains(index - 1) {
+                        AssetPage(asset: assets[index - 1])
+                            .id(assets[index - 1].localIdentifier)
+                            .frame(width: geo.size.width, height: height)
+                            .offset(y: -height + dragOffset)
+                    }
+                    if assets.indices.contains(index) {
+                        AssetPage(asset: assets[index])
+                            .id(assets[index].localIdentifier)
+                            .frame(width: geo.size.width, height: height)
+                            .offset(y: dragOffset)
+                    }
+                    if assets.indices.contains(index + 1) {
+                        AssetPage(asset: assets[index + 1])
+                            .id(assets[index + 1].localIdentifier)
+                            .frame(width: geo.size.width, height: height)
+                            .offset(y: height + dragOffset)
+                    }
+                }
+                .frame(width: geo.size.width, height: height)
                 .contentShape(Rectangle())
-                .gesture(drag)
+                .gesture(drag(pageHeight: height))
+                .clipped()
+            }
+            .ignoresSafeArea()
             VStack {
                 HStack {
                     Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
@@ -131,7 +150,7 @@ struct ReviewView: View {
         }
     }
 
-    private var drag: some Gesture {
+    private func drag(pageHeight: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
                 if abs(value.translation.height) >= abs(value.translation.width) {
@@ -139,32 +158,27 @@ struct ReviewView: View {
                 }
             }
             .onEnded { value in
-                if value.startLocation.x < 20 && value.translation.width > 0 && abs(value.translation.width) > abs(value.translation.height) {
-                    dragOffset = 0
-                    return
-                }
                 let dx = value.translation.width
                 let dy = value.translation.height
-                guard assets.indices.contains(index) else {
-                    dragOffset = 0
-                    return
+                let vertical = abs(dy) >= abs(dx)
+                var nextIndex = index
+                if vertical && dy < -56 && index + 1 < assets.count {
+                    nextIndex = index + 1
+                } else if vertical && dy > 56 && index > 0 {
+                    nextIndex = index - 1
+                } else if !vertical && assets.indices.contains(index) && dx < -64 {
+                    store.mark(id: assets[index].localIdentifier, .pendingDelete)
+                    if index + 1 < assets.count { nextIndex = index + 1 }
+                } else if !vertical && assets.indices.contains(index) && dx > 64 {
+                    store.mark(id: assets[index].localIdentifier, .keep)
+                    if index + 1 < assets.count { nextIndex = index + 1 }
                 }
-                let id = assets[index].localIdentifier
-                if abs(dy) >= abs(dx) {
-                    if dy < -48 {
-                        advance(1)
-                    } else if dy > 48 {
-                        advance(-1)
-                    }
-                } else if dx < -64 {
-                    store.mark(id: id, .pendingDelete)
-                    advance(1)
-                } else if dx > 64 {
-                    store.mark(id: id, .keep)
-                    advance(1)
-                }
-                withAnimation(.easeOut(duration: 0.18)) {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    index = nextIndex
                     dragOffset = 0
+                }
+                if assets.indices.contains(nextIndex) {
+                    store.setCursor(assets[nextIndex].localIdentifier)
                 }
             }
     }
@@ -195,7 +209,7 @@ struct ReviewView: View {
 
 struct AssetPage: View {
     let asset: PHAsset
-    @Binding var player: AVPlayer?
+    @State private var player: AVPlayer?
     @State private var image: UIImage?
 
     var body: some View {
