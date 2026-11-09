@@ -18,4 +18,8 @@
 "undo" = "Undo";
 "tray" = "Pending %d";
 "keep" = "Keep";
+"mark_delete" = "Delete";
+"hint" = "Swipe up for next, left to delete, right to keep";
+"empty_photos" = "No photos to clean";
+"pair_entry" = "Pair computer";
 "protocol_mismatch" = "The desktop program uses a different protocol version.";

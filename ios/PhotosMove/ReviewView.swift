@@ -68,6 +68,7 @@ struct ReviewView: View {
     var statusText: String
     @ObservedObject var store: ReviewStore
     var onConfirm: ([String]) -> Void
+    var onPair: () -> Void
     @State private var index = 0
     @State private var showConfirm = false
     @State private var player: AVPlayer?
@@ -81,21 +82,32 @@ struct ReviewView: View {
             }
             VStack {
                 HStack {
+                    Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
+                    Spacer()
                     Text(statusText)
                     Spacer()
-                    Text("\(min(index + 1, assets.count))/\(assets.count)")
+                    Text(assets.isEmpty ? "0/0" : "\(min(index + 1, assets.count))/\(assets.count)")
                 }
                 .font(.caption)
                 .padding()
                 Spacer()
-                HStack {
+                if assets.isEmpty {
+                    Text(NSLocalizedString("empty_photos", comment: ""))
+                        .padding()
+                }
+                Text(NSLocalizedString("hint", comment: ""))
+                    .font(.caption2)
+                HStack(spacing: 16) {
+                    Button(NSLocalizedString("mark_delete", comment: "")) { markCurrent(.pendingDelete) }
+                    Button(NSLocalizedString("keep", comment: "")) { markCurrent(.keep) }
                     Button(NSLocalizedString("undo", comment: "")) { jumpUndo() }
-                    Spacer()
                     Button(String(format: NSLocalizedString("tray", comment: ""), store.state.pendingOrder.count)) {
                         showConfirm = true
                     }
                     .disabled(store.state.pendingOrder.isEmpty)
                 }
+                .buttonStyle(.bordered)
+                .tint(.white)
                 .padding()
             }
             .foregroundStyle(.white)
@@ -147,6 +159,12 @@ struct ReviewView: View {
     private func restoreCursor() {
         guard let cursor = store.state.cursor, let found = assets.firstIndex(where: { $0.localIdentifier == cursor }) else { return }
         index = found
+    }
+
+    private func markCurrent(_ mark: ReviewMark) {
+        guard assets.indices.contains(index) else { return }
+        store.mark(id: assets[index].localIdentifier, mark)
+        advance(1)
     }
 
     private func jumpUndo() {

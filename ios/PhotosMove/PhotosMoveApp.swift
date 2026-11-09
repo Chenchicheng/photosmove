@@ -222,6 +222,7 @@ struct OfflineDelete: Codable {
 struct RootView: View {
     @ObservedObject var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showPair = false
 
     var body: some View {
         Group {
@@ -232,14 +233,13 @@ struct RootView: View {
                     Button(NSLocalizedString("perm_button", comment: "")) { Task { await model.refreshAccess() } }
                 }
                 .padding()
-            } else if !model.paired {
-                pairForm
             } else {
-                ReviewView(assets: model.assets, statusText: model.statusText, store: model.review) { ids in
+                ReviewView(assets: model.assets, statusText: model.statusText, store: model.review, onConfirm: { ids in
                     Task { await model.confirmDelete(ids) }
-                }
+                }, onPair: { showPair = true })
             }
         }
+        .sheet(isPresented: $showPair) { pairForm }
         .task { await model.refreshAccess() }
         .onChange(of: scenePhase) { phase in
             if phase == .active { Task { await model.sync() } }
