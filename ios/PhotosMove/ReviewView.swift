@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import CoreLocation
 import Photos
 import SwiftUI
 import UIKit
@@ -118,10 +119,11 @@ struct ReviewView: View {
     @State private var dragOffset: CGFloat = 0
     @State private var cardX: CGFloat = 0
     @State private var cardTilt: Double = 0
-    @State private var filter: StreamFilter = .all
+    @State private var filter: StreamFilter = .photos
     @AppStorage("photosmove.guideSeen") private var guideSeen = false
     @State private var showGuide = false
     @State private var guideStep = 0
+    @State private var reviewing = false
 
     private let settle = Animation.spring(response: 0.42, dampingFraction: 0.86)
 
@@ -135,115 +137,14 @@ struct ReviewView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
-            GeometryReader { geo in
-                let height = geo.size.height
-                ZStack {
-                    if queue.indices.contains(index - 1) {
-                        AssetPage(asset: queue[index - 1])
-                            .id(queue[index - 1].localIdentifier)
-                            .frame(width: geo.size.width, height: height)
-                            .offset(y: -height + dragOffset)
-                    }
-                    if queue.indices.contains(index) {
-                        AssetPage(asset: queue[index])
-                            .id(queue[index].localIdentifier)
-                            .frame(width: geo.size.width, height: height)
-                            .offset(x: cardX, y: dragOffset)
-                            .rotationEffect(.degrees(cardTilt))
-                    }
-                    if queue.indices.contains(index + 1) {
-                        AssetPage(asset: queue[index + 1])
-                            .id(queue[index + 1].localIdentifier)
-                            .frame(width: geo.size.width, height: height)
-                            .offset(y: height + dragOffset)
-                    }
-                }
-                .frame(width: geo.size.width, height: height)
-                .contentShape(Rectangle())
-                .gesture(drag(pageHeight: height))
-                .clipped()
+        ZStack {
+            LinearGradient(colors: [Color(white: 0.24), Color(white: 0.07)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+            if reviewing {
+                reviewScreen
+            } else {
+                homeScreen
             }
-            .ignoresSafeArea()
-            VStack(spacing: 0) {
-                HStack {
-                    Text(queue.isEmpty ? "" : "\(min(index + 1, queue.count))")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.7))
-                    Spacer()
-                    Menu {
-                        Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
-                        Button(NSLocalizedString("undo", comment: "")) { jumpUndo() }
-                            .disabled(store.state.pendingOrder.isEmpty)
-                        Button(NSLocalizedString("guide_again", comment: "")) {
-                            guideStep = 0
-                            showGuide = true
-                        }
-                        Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.75))
-                            .frame(width: 36, height: 36)
-                    }
-                }
-                .padding(.horizontal, 18)
-                filterControl
-                    .padding(.top, 2)
-                Spacer()
-                if queue.isEmpty {
-                    VStack(spacing: 18) {
-                        Text(NSLocalizedString("empty_photos", comment: ""))
-                            .font(.title3.weight(.medium))
-                        Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
-                            .font(.body)
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                }
-                Spacer()
-                if !queue.isEmpty {
-                    if let date = queue[index].creationDate {
-                        Text(date.formatted(date: .abbreviated, time: .omitted))
-                            .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.78))
-                            .padding(.bottom, 14)
-                    }
-                    if !store.state.pendingOrder.isEmpty {
-                        Button {
-                            showConfirm = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "trash")
-                                    .font(.caption.weight(.semibold))
-                                Text(String(store.state.pendingOrder.count))
-                                    .font(.footnote.weight(.semibold))
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(.ultraThinMaterial, in: Capsule())
-                        }
-                        .padding(.bottom, 16)
-                    }
-                    HStack(spacing: 36) {
-                        roundAction(symbol: "xmark", title: NSLocalizedString("drop_action", comment: "")) {
-                            markCurrent(.pendingDelete)
-                        }
-                        roundAction(symbol: "checkmark", title: NSLocalizedString("keep_action", comment: "")) {
-                            markCurrent(.keep)
-                        }
-                    }
-                    .padding(.bottom, 28)
-                } else if !store.state.pendingOrder.isEmpty {
-                    Button(String(format: NSLocalizedString("pending_confirm", comment: ""), store.state.pendingOrder.count)) {
-                        showConfirm = true
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.75))
-                    .padding(.bottom, 36)
-                }
-            }
-            .foregroundStyle(.white)
             if showGuide {
                 guideOverlay
             }
@@ -271,6 +172,203 @@ struct ReviewView: View {
                 NSLocalizedString("delete_icloud", comment: "")
             ].joined(separator: "\n"))
         }
+    }
+
+    private var homeScreen: some View {
+        VStack {
+            HStack {
+                Menu {
+                    Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
+                    Button(NSLocalizedString("guide_again", comment: "")) {
+                        guideStep = 0
+                        showGuide = true
+                    }
+                    Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.bold))
+                        Text(filter.title)
+                        Text("\(queue.count)")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(.white.opacity(0.16), in: Capsule())
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.white.opacity(0.1), in: Capsule())
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 8)
+            Spacer()
+            if queue.isEmpty {
+                Text(NSLocalizedString("empty_photos", comment: ""))
+                    .font(.title3)
+            } else {
+                ZStack {
+                    ForEach(Array(queue.prefix(3).enumerated()), id: \.element.localIdentifier) { offset, asset in
+                        let rotation = [-10.0, 8.0, 0.0][offset]
+                        let shift = [CGSize(width: -70, height: 18), CGSize(width: 78, height: 8), .zero][offset]
+                        AssetPage(asset: asset)
+                            .frame(width: 210, height: 280)
+                            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white, lineWidth: 7))
+                            .rotationEffect(.degrees(rotation))
+                            .offset(shift)
+                            .zIndex(offset == 2 ? 1 : 0)
+                    }
+                }
+                .onTapGesture {
+                    withAnimation(settle) { reviewing = true }
+                }
+            }
+            Spacer()
+            if !store.state.pendingOrder.isEmpty {
+                Button(String(format: NSLocalizedString("pending_confirm", comment: ""), store.state.pendingOrder.count)) {
+                    showConfirm = true
+                }
+                .font(.footnote)
+                .padding(.bottom, 10)
+            }
+            bottomTabs
+                .padding(.bottom, 18)
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var reviewScreen: some View {
+        VStack(spacing: 0) {
+            HStack {
+                circleIcon("chevron.left") { withAnimation(settle) { reviewing = false } }
+                Spacer()
+                progressBar
+                    .frame(width: 120)
+                Spacer()
+                Menu {
+                    Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
+                    Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
+                    Button(NSLocalizedString("guide_again", comment: "")) {
+                        guideStep = 0
+                        showGuide = true
+                    }
+                } label: {
+                    circleIconLabel("ellipsis")
+                }
+            }
+            .padding(.horizontal, 18)
+            Text(NSLocalizedString("swipe_up_delete", comment: ""))
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.82))
+                .padding(.top, 16)
+            Spacer()
+            ZStack {
+                if queue.indices.contains(index + 1) {
+                    photoCard(queue[index + 1])
+                        .scaleEffect(0.94)
+                        .offset(y: 18)
+                }
+                if queue.indices.contains(index) {
+                    photoCard(queue[index])
+                        .offset(x: cardX, y: dragOffset)
+                        .rotationEffect(.degrees(cardTilt))
+                        .gesture(drag(pageHeight: 520))
+                }
+            }
+            Spacer()
+            HStack {
+                circleIcon("heart") { markCurrent(.keep) }
+                Spacer()
+                if queue.indices.contains(index) {
+                    MomentLabel(asset: queue[index])
+                }
+                Spacer()
+                circleIcon("arrow.uturn.backward") { jumpUndo() }
+                    .opacity(store.state.pendingOrder.isEmpty ? 0.35 : 1)
+            }
+            .padding(.horizontal, 22)
+            .padding(.bottom, 24)
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var progressBar: some View {
+        GeometryReader { geo in
+            let fraction = queue.isEmpty ? 0 : CGFloat(index + 1) / CGFloat(queue.count)
+            Capsule()
+                .fill(.white.opacity(0.18))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.9)).frame(width: max(8, geo.size.width * fraction))
+                }
+        }
+        .frame(height: 3)
+    }
+
+    private var bottomTabs: some View {
+        HStack(spacing: 0) {
+            tab("photo", title: NSLocalizedString("filter_photos", comment: ""), selected: filter == .photos) {
+                select(.photos)
+            }
+            tab("video", title: NSLocalizedString("filter_videos", comment: ""), selected: filter == .videos) {
+                select(.videos)
+            }
+        }
+        .padding(6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.horizontal, 64)
+    }
+
+    private func select(_ next: StreamFilter) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(settle) {
+            filter = next
+            index = 0
+            dragOffset = 0
+            cardX = 0
+        }
+    }
+
+    private func tab(_ symbol: String, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                Text(title).font(.caption2)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(selected ? Color.white.opacity(0.16) : Color.clear, in: Capsule())
+        }
+    }
+
+    private func photoCard(_ asset: PHAsset) -> some View {
+        ZStack(alignment: .topLeading) {
+            AssetPage(asset: asset)
+            if asset.mediaSubtypes.contains(.photoLive) {
+                Text(NSLocalizedString("live_badge", comment: ""))
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.35), in: Capsule())
+                    .padding(12)
+            }
+        }
+        .frame(width: 320, height: 460)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+    }
+
+    private func circleIcon(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { circleIconLabel(symbol) }
+            .buttonStyle(SoftPressStyle())
+    }
+
+    private func circleIconLabel(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.body.weight(.semibold))
+            .frame(width: 52, height: 52)
+            .background(.white.opacity(0.08), in: Circle())
     }
 
     private var guideSteps: [(String, String)] {
@@ -326,26 +424,6 @@ struct ReviewView: View {
         .transition(.opacity)
     }
 
-    private var filterControl: some View {
-        HStack(spacing: 22) {
-            ForEach(StreamFilter.allCases) { item in
-                Button(item.title) {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    withAnimation(settle) {
-                        filter = item
-                        index = 0
-                        dragOffset = 0
-                        cardX = 0
-                        cardTilt = 0
-                    }
-                }
-                .font(.footnote.weight(filter == item ? .semibold : .regular))
-                .foregroundStyle(.white.opacity(filter == item ? 1 : 0.38))
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
     private func drag(pageHeight: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6)
             .onChanged { value in
@@ -369,24 +447,22 @@ struct ReviewView: View {
                 let predictedX = value.predictedEndTranslation.width
                 let predictedY = value.predictedEndTranslation.height
                 if abs(dy) >= abs(dx) {
-                    let previous = index
-                    var nextIndex = index
-                    if (dy < -42 || predictedY < -180) && index + 1 < queue.count {
-                        nextIndex = index + 1
-                    } else if (dy > 42 || predictedY > 180) && index > 0 {
-                        nextIndex = index - 1
-                    }
-                    if nextIndex != previous {
+                    if (dy < -48 || predictedY < -160) && queue.indices.contains(index) {
+                        markCurrent(.pendingDelete)
+                    } else if (dy > 48 || predictedY > 160) && index > 0 {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    }
-                    withAnimation(settle) {
-                        index = nextIndex
-                        dragOffset = 0
-                        cardX = 0
-                        cardTilt = 0
-                    }
-                    if queue.indices.contains(nextIndex) {
-                        store.setCursor(queue[nextIndex].localIdentifier)
+                        withAnimation(settle) {
+                            index -= 1
+                            dragOffset = 0
+                            cardX = 0
+                            cardTilt = 0
+                        }
+                    } else {
+                        withAnimation(settle) {
+                            dragOffset = 0
+                            cardX = 0
+                            cardTilt = 0
+                        }
                     }
                 } else if dx < -88 || predictedX < -260 {
                     markCurrent(.pendingDelete)
@@ -411,11 +487,17 @@ struct ReviewView: View {
         guard queue.indices.contains(index) else { return }
         let id = queue[index].localIdentifier
         UIImpactFeedbackGenerator(style: mark == .keep ? .soft : .medium).impactOccurred()
-        let direction: CGFloat = mark == .keep ? 1 : -1
+        let dropping = mark == .pendingDelete
         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-            cardX = direction * 520
-            cardTilt = direction * 8
-            dragOffset = 0
+            if dropping {
+                dragOffset = -640
+                cardX = 0
+                cardTilt = -4
+            } else {
+                cardX = 420
+                dragOffset = 0
+                cardTilt = 6
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
             var transaction = Transaction()
@@ -481,10 +563,7 @@ struct AssetPage: View {
             } else if let image {
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFit()
-                    .padding(.horizontal, 12)
-                    .padding(.top, 108)
-                    .padding(.bottom, 168)
+                    .scaledToFill()
             }
             if image == nil && player == nil {
                 VStack(spacing: 12) {
@@ -558,5 +637,41 @@ struct AssetPage: View {
 
     private func toggle(_ player: AVPlayer) {
         if player.timeControlStatus == .playing { player.pause() } else { player.play() }
+    }
+}
+
+struct MomentLabel: View {
+    let asset: PHAsset
+    @State private var place = ""
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(relativeDate(asset.creationDate))
+                .font(.subheadline.weight(.semibold))
+            if !place.isEmpty {
+                Text(place)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.62))
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(.white.opacity(0.08), in: Capsule())
+        .task(id: asset.localIdentifier) { await resolvePlace() }
+    }
+
+    private func relativeDate(_ date: Date?) -> String {
+        guard let date else { return "" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.unitsStyle = .full
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    private func resolvePlace() async {
+        guard let location = asset.location else { return }
+        let marks = (try? await CLGeocoder().reverseGeocodeLocation(location)) ?? []
+        let text = marks.first?.locality ?? marks.first?.administrativeArea ?? ""
+        await MainActor.run { place = text }
     }
 }

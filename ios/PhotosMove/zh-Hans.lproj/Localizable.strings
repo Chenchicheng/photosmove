@@ -30,8 +30,10 @@
 "filter_photos" = "照片";
 "filter_videos" = "视频";
 "guide_again" = "新手引导";
-"guide_1_title" = "上下滑动";
-"guide_1_body" = "上滑看下一张，下滑回到上一张。";
+"guide_1_title" = "上滑删除";
+"guide_1_body" = "上滑把这张放进待删除。下滑可以回到上一张。";
+"swipe_up_delete" = "上滑删除";
+"live_badge" = "实况";
 "guide_2_title" = "留下，或不要";
 "guide_2_body" = "留下会跳过这张。不要只是先放到一边，这时还不会删除。";
 "guide_3_title" = "确认后才删除";
