@@ -119,6 +119,9 @@ struct ReviewView: View {
     @State private var cardX: CGFloat = 0
     @State private var cardTilt: Double = 0
     @State private var filter: StreamFilter = .all
+    @AppStorage("photosmove.guideSeen") private var guideSeen = false
+    @State private var showGuide = false
+    @State private var guideStep = 0
 
     private let settle = Animation.spring(response: 0.42, dampingFraction: 0.86)
 
@@ -163,24 +166,32 @@ struct ReviewView: View {
                 .clipped()
             }
             .ignoresSafeArea()
-            VStack(spacing: 14) {
-                HStack {
-                    Text(queue.isEmpty ? "0" : "\(min(index + 1, queue.count)) / \(queue.count)")
+            VStack(spacing: 18) {
+                ZStack {
+                    Text(queue.isEmpty ? "" : "\(min(index + 1, queue.count))")
                         .font(.subheadline.weight(.medium))
-                    if let date = queue.indices.contains(index) ? queue[index].creationDate : nil {
-                        Text(date.formatted(date: .abbreviated, time: .omitted))
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.72))
+                    HStack {
+                        Spacer()
+                        Menu {
+                            Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
+                            Button(NSLocalizedString("undo", comment: "")) { jumpUndo() }
+                                .disabled(store.state.pendingOrder.isEmpty)
+                            Button(NSLocalizedString("guide_again", comment: "")) {
+                                guideStep = 0
+                                showGuide = true
+                            }
+                            Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.body.weight(.semibold))
+                                .frame(width: 44, height: 44)
+                        }
                     }
-                    Spacer()
-                    Button(NSLocalizedString("reshuffle", comment: "")) { reshuffle() }
-                    Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
                 }
-                .font(.subheadline)
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
                 filterControl
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 48)
                 Spacer()
                 if queue.isEmpty {
                     VStack(spacing: 16) {
@@ -191,16 +202,14 @@ struct ReviewView: View {
                             .tint(.white)
                             .foregroundStyle(.black)
                     }
-                    .padding(.bottom, 80)
+                    .padding(.bottom, 48)
                 }
                 if !store.state.pendingOrder.isEmpty {
                     Button(String(format: NSLocalizedString("pending_confirm", comment: ""), store.state.pendingOrder.count)) {
                         showConfirm = true
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(.white.opacity(0.16), in: Capsule())
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.9))
                 }
                 HStack(spacing: 12) {
                     actionButton(NSLocalizedString("drop_action", comment: ""), filled: false) {
@@ -211,21 +220,17 @@ struct ReviewView: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                Text(NSLocalizedString("hint", comment: ""))
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.62))
-                if !store.state.pendingOrder.isEmpty {
-                    Button(NSLocalizedString("undo", comment: "")) { jumpUndo() }
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.8))
-                }
             }
             .foregroundStyle(.white)
-            .padding(.bottom, 18)
+            .padding(.bottom, 20)
+            if showGuide {
+                guideOverlay
+            }
         }
         .onAppear {
             store.ensureOrder(assets)
             restoreCursor()
+            if !guideSeen { showGuide = true }
         }
         .onChange(of: assets.count) { _ in
             store.ensureOrder(assets)
@@ -245,6 +250,59 @@ struct ReviewView: View {
                 NSLocalizedString("delete_icloud", comment: "")
             ].joined(separator: "\n"))
         }
+    }
+
+    private var guideSteps: [(String, String)] {
+        [
+            (NSLocalizedString("guide_1_title", comment: ""), NSLocalizedString("guide_1_body", comment: "")),
+            (NSLocalizedString("guide_2_title", comment: ""), NSLocalizedString("guide_2_body", comment: "")),
+            (NSLocalizedString("guide_3_title", comment: ""), NSLocalizedString("guide_3_body", comment: ""))
+        ]
+    }
+
+    private var guideOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 22) {
+                Spacer()
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(guideSteps[guideStep].0)
+                        .font(.title2.weight(.semibold))
+                    Text(guideSteps[guideStep].1)
+                        .font(.body)
+                        .foregroundStyle(.white.opacity(0.82))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    ForEach(guideSteps.indices, id: \.self) { step in
+                        Capsule()
+                            .fill(step == guideStep ? Color.white : Color.white.opacity(0.28))
+                            .frame(width: step == guideStep ? 18 : 6, height: 6)
+                    }
+                    Spacer()
+                    Button(guideStep == guideSteps.count - 1 ? NSLocalizedString("guide_start", comment: "") : NSLocalizedString("guide_next", comment: "")) {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(settle) {
+                            if guideStep == guideSteps.count - 1 {
+                                guideSeen = true
+                                showGuide = false
+                            } else {
+                                guideStep += 1
+                            }
+                        }
+                    }
+                    .font(.body.weight(.semibold))
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 12)
+                    .background(.white, in: Capsule())
+                    .foregroundStyle(.black)
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.bottom, 36)
+        }
+        .transition(.opacity)
     }
 
     private var filterControl: some View {

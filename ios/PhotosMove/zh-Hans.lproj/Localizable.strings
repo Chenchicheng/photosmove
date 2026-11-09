@@ -29,4 +29,13 @@
 "filter_all" = "全部";
 "filter_photos" = "照片";
 "filter_videos" = "视频";
+"guide_again" = "新手引导";
+"guide_1_title" = "上下滑动";
+"guide_1_body" = "上滑看下一张，下滑回到上一张。";
+"guide_2_title" = "留下，或不要";
+"guide_2_body" = "留下会跳过这张。不要只是先放到一边，这时还不会删除。";
+"guide_3_title" = "确认后才删除";
+"guide_3_body" = "顶部可以只看视频。底部出现待删除数量后，点开确认，照片才会从相册消失。";
+"guide_next" = "继续";
+"guide_start" = "开始";
 "protocol_mismatch" = "桌面程序的协议版本不一致。";
