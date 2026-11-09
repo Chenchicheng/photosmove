@@ -54,4 +54,6 @@
 "guide_next" = "继续";
 "guide_start" = "开始";
 "icloud_downloading" = "正在从 iCloud 下载";
+"time_unknown" = "时间未知";
+"place_unknown" = "地点未知";
 "protocol_mismatch" = "桌面程序的协议版本不一致。";

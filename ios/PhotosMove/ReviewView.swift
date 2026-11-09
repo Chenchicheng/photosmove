@@ -247,9 +247,15 @@ struct ReviewView: View {
                 ZStack {
                     ForEach(fanItems, id: \.asset.localIdentifier) { item in
                         let pose = fanPose(delta: item.delta)
-                        AssetPage(asset: item.asset)
-                            .frame(width: cardW, height: cardH)
-                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                        ZStack(alignment: .bottom) {
+                            AssetPage(asset: item.asset)
+                                .frame(width: cardW, height: cardH)
+                                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                            if item.delta == 0 {
+                                MomentLabel(asset: item.asset)
+                                    .padding(.bottom, 16)
+                            }
+                        }
                             .scaleEffect(pose.scale)
                             .rotationEffect(.degrees(pose.rotation))
                             .offset(x: pose.x, y: pose.y)
@@ -473,10 +479,17 @@ struct ReviewView: View {
     private func stackCard(_ offset: Int, rotation: Double, shift: CGSize) -> some View {
         Group {
             if previewAssets.indices.contains(offset) {
-                AssetPage(asset: previewAssets[offset])
-                    .allowsHitTesting(false)
-                    .frame(width: 188, height: 250)
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                ZStack(alignment: .bottom) {
+                    AssetPage(asset: previewAssets[offset])
+                        .allowsHitTesting(false)
+                        .frame(width: 188, height: 250)
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    if offset == 2 {
+                        MomentLabel(asset: previewAssets[offset])
+                            .padding(.bottom, 10)
+                            .allowsHitTesting(false)
+                    }
+                }
                     .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(cream, lineWidth: 6))
                     .shadow(color: .black.opacity(0.28), radius: 16, y: 10)
                     .rotationEffect(.degrees(rotation))
@@ -863,32 +876,33 @@ struct MomentLabel: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Text(relativeDate(asset.creationDate))
-                .font(.subheadline.weight(.semibold))
-            if !place.isEmpty {
-                Text(place)
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.62))
-            }
+            Text(clockText)
+                .font(.caption.weight(.semibold))
+            Text(place.isEmpty ? NSLocalizedString("place_unknown", comment: "") : place)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.78))
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(.white.opacity(0.08), in: Capsule())
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.black.opacity(0.45), in: Capsule())
         .task(id: asset.localIdentifier) { await resolvePlace() }
     }
 
-    private func relativeDate(_ date: Date?) -> String {
-        guard let date else { return "" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: date, relativeTo: Date())
+    private var clockText: String {
+        guard let date = asset.creationDate else { return NSLocalizedString("time_unknown", comment: "") }
+        let day = date.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN")))
+        let relative = RelativeDateTimeFormatter()
+        relative.locale = Locale(identifier: "zh_CN")
+        relative.unitsStyle = .full
+        return "\(day) · \(relative.localizedString(for: date, relativeTo: Date()))"
     }
 
     private func resolvePlace() async {
         guard let location = asset.location else { return }
         let marks = (try? await CLGeocoder().reverseGeocodeLocation(location)) ?? []
-        let text = marks.first?.locality ?? marks.first?.administrativeArea ?? ""
+        let mark = marks.first
+        let text = [mark?.subLocality, mark?.locality].compactMap { $0 }.joined()
         await MainActor.run { place = text }
     }
 }
