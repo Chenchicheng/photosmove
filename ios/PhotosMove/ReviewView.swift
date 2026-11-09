@@ -150,10 +150,12 @@ struct ReviewView: View {
     let assets: [PHAsset]
     var statusText: String
     @ObservedObject var store: ReviewStore
+    @ObservedObject var stats: StatsStore
     var onConfirm: ([String]) -> Void
     var onPair: () -> Void
     @State private var index = 0
     @State private var showConfirm = false
+    @State private var showStats = false
     @State private var dragOffset: CGFloat = 0
     @State private var cardX: CGFloat = 0
     @State private var cardTilt: Double = 0
@@ -200,6 +202,9 @@ struct ReviewView: View {
         }
         .onChange(of: store.state.pendingOrder.count) { _ in
             if index >= queue.count { index = max(queue.count - 1, 0) }
+        }
+        .sheet(isPresented: $showStats) {
+            StatsSheet(stats: stats)
         }
         .confirmationDialog(NSLocalizedString("confirm", comment: ""), isPresented: $showConfirm, titleVisibility: .visible) {
             Button(NSLocalizedString("confirm", comment: ""), role: .destructive) {
@@ -287,6 +292,7 @@ struct ReviewView: View {
                     guideStep = 0
                     showGuide = true
                 }
+                Button(NSLocalizedString("stats_title", comment: "")) { showStats = true }
                 Button(NSLocalizedString("pair_entry", comment: "")) { onPair() }
             } label: {
                 Image(systemName: "ellipsis")
@@ -351,6 +357,10 @@ struct ReviewView: View {
                 .font(.footnote)
                 .foregroundStyle(cream.opacity(0.62))
                 .padding(.top, 28)
+            Button(NSLocalizedString("stats_title", comment: "")) { showStats = true }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(gold)
+                .padding(.top, 14)
             Spacer()
             pendingBadge
                 .padding(.bottom, 28)
@@ -714,6 +724,47 @@ struct AssetPage: View {
 
     private func toggle(_ player: AVPlayer) {
         if player.timeControlStatus == .playing { player.pause() } else { player.play() }
+    }
+}
+
+struct StatsSheet: View {
+    @ObservedObject var stats: StatsStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 22) {
+                statLine(NSLocalizedString("stats_photos", comment: ""), "\(stats.stats.deletedPhotos)")
+                statLine(NSLocalizedString("stats_videos", comment: ""), "\(stats.stats.deletedVideos)")
+                statLine(NSLocalizedString("stats_bytes", comment: ""), ByteCountFormatter.string(fromByteCount: stats.stats.syncedBytes, countStyle: .file))
+                statLine(NSLocalizedString("stats_time", comment: ""), syncText)
+                Spacer()
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .navigationTitle(NSLocalizedString("stats_title", comment: ""))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(NSLocalizedString("stats_done", comment: "")) { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var syncText: String {
+        guard let date = stats.stats.lastSync else { return NSLocalizedString("stats_never", comment: "") }
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private func statLine(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.title2.weight(.semibold))
+        }
     }
 }
 

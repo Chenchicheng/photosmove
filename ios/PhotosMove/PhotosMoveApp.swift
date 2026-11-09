@@ -25,6 +25,7 @@ final class AppModel: ObservableObject {
     private var offlineDeletes: [OfflineDelete] = OfflineDelete.load()
     let client = SyncClient()
     let review = ReviewStore()
+    let stats = StatsStore()
     private var pairs: [String: PhonePair] = [:]
 
     var statusText: String {
@@ -73,8 +74,16 @@ final class AppModel: ObservableObject {
             deleted.append(id)
         }
         if deleted.isEmpty { return }
+        let doomed = PHAsset.fetchAssets(withLocalIdentifiers: deleted, options: nil)
+        var photos = 0
+        var videos = 0
+        doomed.enumerateObjects { asset, _, _ in
+            if asset.mediaType == .video { videos += 1 }
+            else if asset.mediaType == .image { photos += 1 }
+        }
         do {
             try await PhotoLibrary.delete(localIdentifiers: deleted)
+            stats.recordDelete(photos: photos, videos: videos)
             for id in deleted {
                 review.remove(id)
                 pairs[id] = nil
@@ -116,6 +125,7 @@ final class AppModel: ObservableObject {
             for action in result.actions {
                 try await apply(action, desktopRecords: result.records)
             }
+            stats.markSynced()
         } catch SyncError.code(let code) {
             message = code == "E_PROTOCOL" ? NSLocalizedString("protocol_mismatch", comment: "") : code
         } catch {
@@ -132,7 +142,8 @@ final class AppModel: ObservableObject {
                 failures.append(id)
                 return
             }
-            try await client.upload(host: host, pairId: action.pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), resources: exported.map { ($0.role, $0.url, $0.sha256, $0.filename) })
+            let sent = try await client.upload(host: host, pairId: action.pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), resources: exported.map { ($0.role, $0.url, $0.sha256, $0.filename) })
+            stats.addSync(bytes: sent)
             pairs[id] = PhonePair(pairId: action.pairId, hashes: exported.map { "\($0.role):\($0.sha256)" })
         case "metadata":
             guard let id = action.localKey ?? pairs.first(where: { $0.value.pairId == action.pairId })?.key,
@@ -177,7 +188,8 @@ final class AppModel: ObservableObject {
     private func uploadAsset(_ localId: String, pairId: String) async throws {
         guard let asset = PhotoLibrary.syncAssets().first(where: { $0.localIdentifier == localId }) else { return }
         let exported = try await PhotoLibrary.exportCurrentResources(for: asset)
-        try await client.upload(host: host, pairId: pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), resources: exported.map { ($0.role, $0.url, $0.sha256, $0.filename) })
+        let sent = try await client.upload(host: host, pairId: pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), resources: exported.map { ($0.role, $0.url, $0.sha256, $0.filename) })
+        stats.addSync(bytes: sent)
         pairs[localId] = PhonePair(pairId: pairId, hashes: exported.map { "\($0.role):\($0.sha256)" })
     }
 
@@ -187,11 +199,56 @@ final class AppModel: ObservableObject {
         var files: [(url: URL, filename: String)] = []
         for resource in resources {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + resource.filename)
-            try await client.download(host: host, pairId: action.pairId, role: resource.role, to: url)
+            let received = try await client.download(host: host, pairId: action.pairId, role: resource.role, to: url)
+            stats.addSync(bytes: received)
             files.append((url, resource.filename))
         }
         let created = record?.creationDate ?? 0
         return try await PhotoLibrary.importFiles(files, albums: record?.albumTitles ?? [], favorite: record?.favorite ?? false, creationDate: created == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(created)))
+    }
+}
+
+struct CleanupStats: Codable {
+    var deletedPhotos = 0
+    var deletedVideos = 0
+    var syncedBytes: Int64 = 0
+    var lastSync: Date?
+}
+
+final class StatsStore: ObservableObject {
+    @Published var stats = CleanupStats()
+    private let url: URL
+
+    init() {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        url = dir.appendingPathComponent("cleanup-stats.json")
+        if let data = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode(CleanupStats.self, from: data) {
+            stats = decoded
+        }
+    }
+
+    func recordDelete(photos: Int, videos: Int) {
+        stats.deletedPhotos += photos
+        stats.deletedVideos += videos
+        save()
+    }
+
+    func addSync(bytes: Int64) {
+        stats.syncedBytes += bytes
+        stats.lastSync = Date()
+        save()
+    }
+
+    func markSynced() {
+        stats.lastSync = Date()
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(stats) {
+            try? data.write(to: url)
+        }
     }
 }
 
@@ -238,7 +295,7 @@ struct RootView: View {
                 }
                 .padding(28)
             } else {
-                ReviewView(assets: model.assets, statusText: model.statusText, store: model.review, onConfirm: { ids in
+                ReviewView(assets: model.assets, statusText: model.statusText, store: model.review, stats: model.stats, onConfirm: { ids in
                     Task { await model.confirmDelete(ids) }
                 }, onPair: { showPair = true })
             }

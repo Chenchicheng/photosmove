@@ -22,6 +22,13 @@
 "hint" = "上滑看下一张";
 "empty_photos" = "看完了";
 "open_stack" = "点这三张开始清理";
+"stats_title" = "统计";
+"stats_photos" = "删除的照片";
+"stats_videos" = "删除的视频";
+"stats_bytes" = "已同步";
+"stats_time" = "最近同步";
+"stats_never" = "还没有同步";
+"stats_done" = "完成";
 "reshuffle" = "再随机";
 "keep_action" = "留下";
 "drop_action" = "不要";

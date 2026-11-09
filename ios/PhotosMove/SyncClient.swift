@@ -96,18 +96,21 @@ final class SyncClient: NSObject, ObservableObject, NetServiceBrowserDelegate, N
         _ = try await request(host: host, path: "/v1/delete", method: "POST", token: token, json: ["pairId": pairId])
     }
 
-    func upload(host: String, pairId: String, albums: [String], resources: [(role: String, url: URL, sha256: String, filename: String)]) async throws {
+    func upload(host: String, pairId: String, albums: [String], resources: [(role: String, url: URL, sha256: String, filename: String)]) async throws -> Int64 {
         let token = try Keychain.load()
         let listed = resources.map { ["role": $0.role, "filename": $0.filename, "sha256": $0.sha256, "size": fileSize($0.url)] as [String: Any] }
         _ = try await request(host: host, path: "/v1/reserve", method: "POST", token: token, json: [
             "pairId": pairId, "albumTitles": albums, "resources": listed
         ])
+        var total: Int64 = 0
         for resource in resources {
+            total += Int64(fileSize(resource.url))
             try await putChunks(host: host, token: token, pairId: pairId, role: resource.role, url: resource.url)
         }
+        return total
     }
 
-    func download(host: String, pairId: String, role: String, to url: URL) async throws {
+    func download(host: String, pairId: String, role: String, to url: URL) async throws -> Int64 {
         let token = try Keychain.load()
         var request = URLRequest(url: endpoint(host, "/v1/blobs/\(pairId)/\(role)"))
         request.httpMethod = "GET"
@@ -116,6 +119,7 @@ final class SyncClient: NSObject, ObservableObject, NetServiceBrowserDelegate, N
         try check(response, data: Data())
         _ = try? FileManager.default.removeItem(at: url)
         try FileManager.default.moveItem(at: temp, to: url)
+        return Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
     func metadata(host: String, pairId: String, albums: [String], favorite: Bool, creationDate: Int64) async throws {
