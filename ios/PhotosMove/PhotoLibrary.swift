@@ -17,20 +17,12 @@ enum PhotoExportError: Error {
 }
 
 enum PhotoLibrary {
-    static func authorizationAllowsSync() -> Bool {
-        PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized
-    }
-
     static func requestAccess() async -> PHAuthorizationStatus {
         await withCheckedContinuation { continuation in
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
                 continuation.resume(returning: status)
             }
         }
-    }
-
-    static func syncAssets() -> [PHAsset] {
-        fetch(includeHidden: true)
     }
 
     static func selfieIdentifiers() -> Set<String> {
@@ -73,25 +65,20 @@ enum PhotoLibrary {
         return assets
     }
 
-    static func userAlbumTitles(for asset: PHAsset) -> [String] {
-        let collections = PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
-        var titles: [String] = []
-        collections.enumerateObjects { collection, _, _ in
-            guard collection.assetCollectionType == .album, collection.assetCollectionSubtype == .albumRegular,
-                  let title = collection.localizedTitle, !title.isEmpty else { return }
-            titles.append(title)
-        }
-        return titles
-    }
-
     static func exportCurrentResources(for asset: PHAsset) async throws -> [ExportedResource] {
+        try Task.checkCancellation()
         let resources = PHAssetResource.assetResources(for: asset)
         if asset.mediaSubtypes.contains(.photoLive) {
             let image = pick(resources, edited: [.fullSizePhoto], original: [.photo])
             let video = pick(resources, edited: [.fullSizePairedVideo], original: [.pairedVideo])
             guard let image else { throw PhotoExportError.missingResource }
             guard let video else { throw PhotoExportError.missingPairedVideo }
-            return try await [export(image, role: "image"), export(video, role: "pairedVideo")]
+            let still = try await export(image, role: "image")
+            do {
+                try Task.checkCancellation()
+                return [still, try await export(video, role: "pairedVideo")]
+            }
+            catch { try? FileManager.default.removeItem(at: still.url); throw error }
         }
         if asset.mediaType == .video {
             guard let video = pick(resources, edited: [.fullSizeVideo], original: [.video]) else {
@@ -105,67 +92,64 @@ enum PhotoLibrary {
         return try await [export(image, role: "file")]
     }
 
-    static func importFiles(_ files: [(url: URL, filename: String)], albums: [String], favorite: Bool, creationDate: Date?) async throws -> String {
-        var localId = ""
+    static func setFavorite(localIdentifier: String, favorite: Bool) async throws {
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = assets.firstObject else { return }
         try await perform {
-            let request = PHAssetCreationRequest.forAsset()
-            let video = files.first { isVideoName($0.filename) }
-            let image = files.first { !isVideoName($0.filename) }
-            if let image, let video {
-                request.addResource(with: .photo, fileURL: image.url, options: nil)
-                request.addResource(with: .pairedVideo, fileURL: video.url, options: nil)
-            } else if let only = files.first {
-                request.addResource(with: isVideoName(only.filename) ? .video : .photo, fileURL: only.url, options: nil)
-            }
-            request.isFavorite = favorite
-            request.creationDate = creationDate
-            localId = request.placeholderForCreatedAsset?.localIdentifier ?? ""
+            PHAssetChangeRequest(for: asset).isFavorite = favorite
         }
-        if !albums.isEmpty, let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject {
-            try await add(asset, to: albums)
-        }
-        return localId
     }
 
-    static func delete(localIdentifiers: [String]) async throws {
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: localIdentifiers, options: nil)
+    static func delete(localIdentifiers: [String]) async throws -> Set<String> {
+        let ids = localIdentifiers
+        traceDeletion("library requested=\(ids.count), authorization=\(PHPhotoLibrary.authorizationStatus(for: .readWrite).rawValue)")
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        guard assets.count > 0 else { return [] }
         try await perform {
             PHAssetChangeRequest.deleteAssets(assets)
         }
+        let remaining = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var deleted = Set<String>()
+        assets.enumerateObjects { asset, _, _ in deleted.insert(asset.localIdentifier) }
+        remaining.enumerateObjects { asset, _, _ in deleted.remove(asset.localIdentifier) }
+        traceDeletion("library completed, deleted=\(deleted.count)")
+        return deleted
     }
 
-    static func loadChangeToken() -> PHPersistentChangeToken? {
-        guard let data = UserDefaults.standard.data(forKey: "photosmove.changeToken") else { return nil }
-        return try? NSKeyedUnarchiver.unarchivedObject(ofClass: PHPersistentChangeToken.self, from: data)
+    static func isUserCancelled(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == PHPhotosError.errorDomain
+            && error.code == PHPhotosError.Code.userCancelled.rawValue
     }
 
-    static func saveChangeToken(_ token: PHPersistentChangeToken) {
-        if let data = try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true) {
-            UserDefaults.standard.set(data, forKey: "photosmove.changeToken")
-        }
-    }
-
-    static func changedIdentifiers() -> Set<String>? {
-        guard let token = loadChangeToken() else { return nil }
-        do {
-            let changes = try PHPhotoLibrary.shared().fetchPersistentChanges(since: token)
-            var ids = Set<String>()
-            for change in changes {
-                let details = try change.changeDetails(for: .asset)
-                ids.formUnion(details.insertedLocalIdentifiers)
-                ids.formUnion(details.updatedLocalIdentifiers)
-                ids.formUnion(details.deletedLocalIdentifiers)
+    static func resourceByteCount(for asset: PHAsset) async throws -> Int64 {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard !resources.isEmpty else { throw PhotoExportError.missingResource }
+        var total: Int64 = 0
+        for resource in resources {
+            let bytes: Int64 = try await withCheckedThrowingContinuation { continuation in
+                let options = PHAssetResourceRequestOptions()
+                options.isNetworkAccessAllowed = true
+                var received: Int64 = 0
+                PHAssetResourceManager.default().requestData(for: resource, options: options) { data in
+                    received += Int64(data.count)
+                } completionHandler: { error in
+                    if let error { continuation.resume(throwing: error) }
+                    else { continuation.resume(returning: received) }
+                }
             }
-            saveChangeToken(PHPhotoLibrary.shared().currentChangeToken)
-            return ids
-        } catch {
-            UserDefaults.standard.removeObject(forKey: "photosmove.changeToken")
-            return nil
+            total += bytes
         }
+        return total
     }
 
-    private static func isVideoName(_ filename: String) -> Bool {
-        ["mp4", "mov", "avi", "mkv", "3gp", "wmv", "flv", "m4v", "mpeg", "mpg"].contains((filename as NSString).pathExtension.lowercased())
+    static func traceDeletion(_ message: String) {
+        let entry = "\(Date().timeIntervalSince1970) \(message)"
+        NSLog("PhotosMove deletion: %@", entry)
+        let key = "photosmove.deletionTrace"
+        var entries = UserDefaults.standard.stringArray(forKey: key) ?? []
+        entries.append(entry)
+        UserDefaults.standard.set(Array(entries.suffix(40)), forKey: key)
     }
 
     private static func pick(_ resources: [PHAssetResource], edited: [PHAssetResourceType], original: [PHAssetResourceType]) -> PHAssetResource? {
@@ -181,54 +165,29 @@ enum PhotoLibrary {
 
     private static func export(_ resource: PHAssetResource, role: String) async throws -> ExportedResource {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + resource.originalFilename)
+        var complete = false
+        defer { if !complete { try? FileManager.default.removeItem(at: url) } }
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        do {
+            try await PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options)
+        } catch {
+            throw NSError(domain: "Cleannnn.PhotoResourceRead", code: (error as NSError).code,
+                userInfo: [NSLocalizedDescriptionKey: String(format: AppLocalization.text("photo_original_read_failed", comment: ""), resource.originalFilename), NSUnderlyingErrorKey: error])
+        }
         var hasher = SHA256()
         var size: Int64 = 0
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            PHAssetResourceManager.default().requestData(for: resource, options: nil) { data in
-                hasher.update(data: data)
-                size += Int64(data.count)
-                if FileManager.default.fileExists(atPath: url.path) {
-                    if let handle = try? FileHandle(forWritingTo: url) {
-                        handle.seekToEndOfFile()
-                        handle.write(data)
-                        try? handle.close()
-                    }
-                } else {
-                    try? data.write(to: url)
-                }
-            } completionHandler: { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
+            try Task.checkCancellation()
+            hasher.update(data: data)
+            size += Int64(data.count)
         }
         if size == 0 { throw PhotoExportError.readFailed }
         let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        complete = true
         return ExportedResource(role: role, url: url, sha256: digest, filename: resource.originalFilename, size: size)
-    }
-
-    private static func add(_ asset: PHAsset, to titles: [String]) async throws {
-        for title in titles {
-            let existing = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
-            var match: PHAssetCollection?
-            existing.enumerateObjects { collection, _, stop in
-                if collection.localizedTitle == title {
-                    match = collection
-                    stop.pointee = true
-                }
-            }
-            try await perform {
-                let request: PHAssetCollectionChangeRequest
-                if let match {
-                    request = PHAssetCollectionChangeRequest(for: match)!
-                } else {
-                    request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
-                }
-                request.addAssets([asset] as NSArray)
-            }
-        }
     }
 
     private static func perform(_ changes: @escaping () -> Void) async throws {

@@ -1,12 +1,16 @@
 import Photos
 import SwiftUI
+import UIKit
 
 @main
 struct PhotosMoveApp: App {
     @StateObject private var model = AppModel()
+    @AppStorage(AppLocalization.preferenceKey) private var language = AppLocalization.defaultLanguage
     var body: some Scene {
         WindowGroup {
-            RootView(model: model)
+            RootView(model: model, membership: model.membership)
+                .tint(Color(red: 0.79, green: 0.60, blue: 0.24))
+                .environment(\.locale, Locale(identifier: AppLocalization.resolve(language, preferred: Locale.preferredLanguages)))
         }
     }
 }
@@ -14,234 +18,158 @@ struct PhotosMoveApp: App {
 @MainActor
 final class AppModel: ObservableObject {
     @Published var status: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-    @Published var host = ""
-    @Published var pin = ""
-    @Published var message = ""
+    @Published var deleteError = ""
+    @Published var preparingDeletion = false
+    @Published var deletionProgress = ""
     @Published var assets: [PHAsset] = []
-    @Published var failures: [String] = []
-    @Published var conflicts: [String] = []
-    @Published var transferring = false
-    @Published var paired = (try? Keychain.load()) != nil
-    private var offlineDeletes: [OfflineDelete] = OfflineDelete.load()
-    let client = SyncClient()
+    @Published private(set) var deletionSuccess: DeletionSuccess?
     let review = ReviewStore()
     let stats = StatsStore()
-    private var pairs: [String: PhonePair] = [:]
-
-    var statusText: String {
-        if !paired { return NSLocalizedString("status_unpaired", comment: "") }
-        if transferring { return NSLocalizedString("status_transfer", comment: "") }
-        if !failures.isEmpty { return String(format: NSLocalizedString("status_fail", comment: ""), failures.count) }
-        if !conflicts.isEmpty { return String(format: NSLocalizedString("status_conflict", comment: ""), conflicts.count) }
-        return NSLocalizedString("status_aligned", comment: "")
-    }
+    let membership = MembershipStore()
 
     func refreshAccess() async {
         status = await PhotoLibrary.requestAccess()
         guard status == .authorized else { return }
         assets = PhotoLibrary.reviewAssets()
-        _ = PhotoLibrary.changedIdentifiers()
-        PhotoLibrary.saveChangeToken(PHPhotoLibrary.shared().currentChangeToken)
-    }
-
-    func pair() async {
-        do {
-            _ = try await client.pair(host: host, pin: pin)
-            paired = true
-            message = ""
-            await sync()
-        } catch SyncError.code(let code) {
-            message = code == "E_PROTOCOL" ? NSLocalizedString("protocol_mismatch", comment: "") : code
-        } catch {
-            message = error.localizedDescription
-        }
     }
 
     func confirmDelete(_ ids: [String]) async {
-        var deleted: [String] = []
-        for id in ids {
-            if let pair = pairs[id], !host.isEmpty {
-                do {
-                    try await client.deleteDesktop(host: host, pairId: pair.pairId)
-                } catch SyncError.code("E_DELETE") {
-                    failures.append(id)
-                    continue
-                } catch {
-                    offlineDeletes.append(OfflineDelete(pairId: pair.pairId, hashes: pair.hashes))
-                    OfflineDelete.save(offlineDeletes)
-                }
-            }
-            deleted.append(id)
-        }
-        if deleted.isEmpty { return }
-        let doomed = PHAsset.fetchAssets(withLocalIdentifiers: deleted, options: nil)
-        var photos = 0
-        var videos = 0
-        doomed.enumerateObjects { asset, _, _ in
-            if asset.mediaType == .video { videos += 1 }
-            else if asset.mediaType == .image { photos += 1 }
-        }
-        do {
-            try await PhotoLibrary.delete(localIdentifiers: deleted)
-            stats.recordDelete(photos: photos, videos: videos)
-            for id in deleted {
-                review.remove(id)
-                pairs[id] = nil
-            }
+        guard !preparingDeletion else { return }
+        deleteError = ""
+        deletionSuccess = nil
+        preparingDeletion = true
+        defer { preparingDeletion = false }
+        let ids = Array(Set(ids))
+        PhotoLibrary.traceDeletion("model requested=\(ids.count)")
+        guard !ids.isEmpty else { return }
+        let doomed = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var deletingAssets: [PHAsset] = []
+        doomed.enumerateObjects { asset, _, _ in deletingAssets.append(asset) }
+        PhotoLibrary.traceDeletion("model resolved=\(doomed.count)")
+        guard !deletingAssets.isEmpty else {
+            review.clearMarks(ids)
             assets = PhotoLibrary.reviewAssets()
-        } catch {
-            failures.append(contentsOf: deleted)
+            return
         }
-    }
-
-    func sync() async {
-        guard paired, status == .authorized, !host.isEmpty else { return }
-        transferring = true
-        defer { transferring = false }
-        var records: [SyncRecord] = []
-        for asset in PhotoLibrary.syncAssets() {
-            let albums = PhotoLibrary.userAlbumTitles(for: asset)
-            records.append(SyncRecord(
-                pairId: pairs[asset.localIdentifier]?.pairId ?? "",
-                present: true,
-                localGeneration: 1,
-                remoteAckedLocalGeneration: 1,
-                appliedRemoteGeneration: 1,
-                resources: [],
-                albumTitles: albums,
-                favorite: asset.isFavorite,
-                creationDate: Int64(asset.creationDate?.timeIntervalSince1970 ?? 0),
-                localKey: asset.localIdentifier,
-                unackedContent: pairs[asset.localIdentifier] == nil,
-                unackedDelete: false,
-                deletedHashes: []
-            ))
-        }
-        for item in offlineDeletes {
-            records.append(SyncRecord(pairId: item.pairId, present: false, localGeneration: 2, remoteAckedLocalGeneration: 1, appliedRemoteGeneration: 1, resources: [], albumTitles: [], favorite: false, creationDate: 0, localKey: "", unackedContent: false, unackedDelete: true, deletedHashes: item.hashes))
-        }
+        var bytesByID: [String: Int64] = [:]
+        let deleted: Set<String>
         do {
-            let result = try await client.exchange(host: host, records: records)
-            for action in result.actions {
-                try await apply(action, desktopRecords: result.records)
+            for (index, asset) in deletingAssets.enumerated() {
+                deletionProgress = String(format: AppLocalization.text("delete_measuring_count", comment: ""), index + 1, deletingAssets.count)
+                bytesByID[asset.localIdentifier] = try await PhotoLibrary.resourceByteCount(for: asset)
             }
-            stats.markSynced()
-        } catch SyncError.code(let code) {
-            message = code == "E_PROTOCOL" ? NSLocalizedString("protocol_mismatch", comment: "") : code
+            deletionProgress = AppLocalization.text("delete_system_confirmation", comment: "")
+            deleted = try await PhotoLibrary.delete(localIdentifiers: ids)
         } catch {
-            message = error.localizedDescription
+            if PhotoLibrary.isUserCancelled(error) { return }
+            PhotoLibrary.traceDeletion("model error=\(error as NSError)")
+            deleteError = error.localizedDescription
+            return
         }
+        let completed = deletingAssets.filter { deleted.contains($0.localIdentifier) }
+        let photos = completed.filter { $0.mediaType == .image }.count
+        let videos = completed.filter { $0.mediaType == .video }.count
+        let deletedBytes = deleted.reduce(Int64(0)) { $0 + (bytesByID[$1] ?? 0) }
+        assets = PhotoLibrary.reviewAssets()
+        let visibleIDs = Set(assets.map(\.localIdentifier))
+        review.clearMarks(ids.filter { !visibleIDs.contains($0) })
+        preparingDeletion = false
+        if !completed.isEmpty {
+            stats.recordDelete(photos: photos, videos: videos, bytes: deletedBytes)
+            let result = DeletionSuccess(count: completed.count)
+            deletionSuccess = result
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            UIAccessibility.post(notification: .announcement, argument: result.message)
+        }
+        PhotoLibrary.traceDeletion("model refreshed after deletion")
     }
 
-    private func apply(_ action: SyncAction, desktopRecords: [SyncRecord]) async throws {
-        switch action.kind {
-        case "upload", "resurrect_desktop":
-            guard let id = action.localKey, let asset = assets.first(where: { $0.localIdentifier == id }) else { return }
-            let exported = try await PhotoLibrary.exportCurrentResources(for: asset)
-            if exported.contains(where: { $0.role == "pairedVideo" }) == false && asset.mediaSubtypes.contains(.photoLive) {
-                failures.append(id)
-                return
-            }
-            let sent = try await client.upload(host: host, pairId: action.pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), resources: exported.map { ($0.role, $0.url, $0.sha256, $0.filename) })
-            stats.addSync(bytes: sent)
-            pairs[id] = PhonePair(pairId: action.pairId, hashes: exported.map { "\($0.role):\($0.sha256)" })
-        case "metadata":
-            guard let id = action.localKey ?? pairs.first(where: { $0.value.pairId == action.pairId })?.key,
-                  let asset = assets.first(where: { $0.localIdentifier == id }) else { return }
-            try await client.metadata(host: host, pairId: action.pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), favorite: asset.isFavorite, creationDate: Int64(asset.creationDate?.timeIntervalSince1970 ?? 0))
-        case "import", "replace_phone", "resurrect_phone":
-            if action.kind == "replace_phone" {
-                let old = pairs.filter { $0.value.pairId == action.pairId }.map(\.key)
-                if !old.isEmpty { try await PhotoLibrary.delete(localIdentifiers: old) }
-            }
-            let localId = try await importDesktop(action, desktopRecords: desktopRecords)
-            pairs[localId] = PhonePair(pairId: action.kind == "conflict_split" ? (action.newPairId ?? action.pairId) : action.pairId, hashes: [])
-            try await client.ack(host: host, pairId: action.pairId)
-        case "conflict_split":
-            conflicts.append(action.pairId)
-            if let newID = action.newPairId {
-                _ = try await importDesktop(SyncAction(kind: "import", pairId: newID, newPairId: newID, reboundFrom: nil, localKey: nil, reason: action.reason), desktopRecords: desktopRecords)
-            }
-            if let localId = pairs.first(where: { $0.value.pairId == action.pairId })?.key {
-                try await uploadAsset(localId, pairId: action.pairId)
-            }
-        case "link":
-            if let key = action.localKey {
-                pairs[key] = PhonePair(pairId: action.pairId, hashes: [])
-            }
-            try await client.ack(host: host, pairId: action.pairId)
-        case "ack_delete":
-            try await client.ack(host: host, pairId: action.pairId)
-        case "delete_desktop":
-            try await client.deleteDesktop(host: host, pairId: action.pairId)
-            offlineDeletes.removeAll { $0.pairId == action.pairId }
-            OfflineDelete.save(offlineDeletes)
-            try await client.ack(host: host, pairId: action.pairId)
-        case "delete_phone":
-            try await PhotoLibrary.delete(localIdentifiers: pairs.filter { $0.value.pairId == action.pairId }.map(\.key))
-            try await client.ack(host: host, pairId: action.pairId)
-        default:
-            break
-        }
+    func dismissDeletionSuccess(_ id: UUID) {
+        if deletionSuccess?.id == id { deletionSuccess = nil }
     }
+}
 
-    private func uploadAsset(_ localId: String, pairId: String) async throws {
-        guard let asset = PhotoLibrary.syncAssets().first(where: { $0.localIdentifier == localId }) else { return }
-        let exported = try await PhotoLibrary.exportCurrentResources(for: asset)
-        let sent = try await client.upload(host: host, pairId: pairId, albums: PhotoLibrary.userAlbumTitles(for: asset), resources: exported.map { ($0.role, $0.url, $0.sha256, $0.filename) })
-        stats.addSync(bytes: sent)
-        pairs[localId] = PhonePair(pairId: pairId, hashes: exported.map { "\($0.role):\($0.sha256)" })
+struct DeletionSuccess: Identifiable, Equatable {
+    let id = UUID()
+    let count: Int
+
+    var message: String {
+        String(format: AppLocalization.text(count == 1 ? "delete_success_one" : "delete_success_count", comment: ""), count)
     }
+}
 
-    private func importDesktop(_ action: SyncAction, desktopRecords: [SyncRecord]) async throws -> String {
-        let record = desktopRecords.first { $0.pairId == action.pairId || $0.localKey == action.localKey }
-        let resources = record?.resources ?? []
-        var files: [(url: URL, filename: String)] = []
-        for resource in resources {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + resource.filename)
-            let received = try await client.download(host: host, pairId: action.pairId, role: resource.role, to: url)
-            stats.addSync(bytes: received)
-            files.append((url, resource.filename))
-        }
-        let created = record?.creationDate ?? 0
-        return try await PhotoLibrary.importFiles(files, albums: record?.albumTitles ?? [], favorite: record?.favorite ?? false, creationDate: created == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(created)))
+struct DeletionSuccessFeedback: ViewModifier {
+    @ObservedObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                ZStack {
+                    if let result = model.deletionSuccess {
+                        Label(result.message, systemImage: "checkmark.circle.fill")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(TidyStyle.background)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                            .background(TidyStyle.gold, in: Capsule())
+                            .padding(.horizontal, 16)
+                            .padding(.top, 14)
+                            .accessibilityIdentifier("deletion-success")
+                            .transition(.scale(scale: 0.88, anchor: .top).combined(with: .opacity))
+                            .id(result.id)
+                    }
+                }
+                .allowsHitTesting(false)
+                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.67), value: model.deletionSuccess)
+            }
+            .task(id: model.deletionSuccess?.id) {
+                guard let id = model.deletionSuccess?.id else { return }
+                do { try await Task.sleep(nanoseconds: 2_400_000_000) } catch { return }
+                model.dismissDeletionSuccess(id)
+            }
     }
 }
 
 struct CleanupStats: Codable {
     var deletedPhotos = 0
     var deletedVideos = 0
-    var syncedBytes: Int64 = 0
-    var lastSync: Date?
+    var deletedBytes: Int64 = 0
+    var byteTrackingStartedAt = Date()
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case deletedPhotos, deletedVideos, deletedBytes, byteTrackingStartedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        deletedPhotos = try values.decode(Int.self, forKey: .deletedPhotos)
+        deletedVideos = try values.decode(Int.self, forKey: .deletedVideos)
+        deletedBytes = try values.decodeIfPresent(Int64.self, forKey: .deletedBytes) ?? 0
+        byteTrackingStartedAt = try values.decodeIfPresent(Date.self, forKey: .byteTrackingStartedAt) ?? Date()
+    }
 }
 
 final class StatsStore: ObservableObject {
     @Published var stats = CleanupStats()
     private let url: URL
 
-    init() {
+    init(storageURL: URL? = nil) {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        url = dir.appendingPathComponent("cleanup-stats.json")
+        url = storageURL ?? dir.appendingPathComponent("cleanup-stats.json")
         if let data = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode(CleanupStats.self, from: data) {
             stats = decoded
         }
+        save()
     }
 
-    func recordDelete(photos: Int, videos: Int) {
+    func recordDelete(photos: Int, videos: Int, bytes: Int64) {
         stats.deletedPhotos += photos
         stats.deletedVideos += videos
-        save()
-    }
-
-    func addSync(bytes: Int64) {
-        stats.syncedBytes += bytes
-        stats.lastSync = Date()
-        save()
-    }
-
-    func markSynced() {
-        stats.lastSync = Date()
+        stats.deletedBytes += bytes
         save()
     }
 
@@ -252,83 +180,96 @@ final class StatsStore: ObservableObject {
     }
 }
 
-struct PhonePair {
-    var pairId: String
-    var hashes: [String]
-}
-
-struct OfflineDelete: Codable {
-    var pairId: String
-    var hashes: [String]
-
-    static func load() -> [OfflineDelete] {
-        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("offline-deletes.json")
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([OfflineDelete].self, from: data)) ?? []
-    }
-
-    static func save(_ items: [OfflineDelete]) {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(items) {
-            try? data.write(to: dir.appendingPathComponent("offline-deletes.json"))
-        }
-    }
-}
-
 struct RootView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var membership: MembershipStore
+    @StateObject private var backup = BackupStore()
     @Environment(\.scenePhase) private var scenePhase
-    @State private var showPair = false
-
+    private enum RootSheet: String, Identifiable {
+        case membership, backup
+        var id: String { rawValue }
+    }
+    @State private var activeSheet: RootSheet?
+    @State private var rootSheetPresented = false
     var body: some View {
         Group {
             if model.status != .authorized {
-                VStack(spacing: 20) {
-                    Text(NSLocalizedString("perm_title", comment: ""))
-                        .font(.title2.weight(.semibold))
-                    Text(NSLocalizedString("perm_body", comment: ""))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
-                    Button(NSLocalizedString("perm_button", comment: "")) { Task { await model.refreshAccess() } }
-                        .buttonStyle(.borderedProminent)
+                ZStack {
+                TidyStyle.background.ignoresSafeArea()
+                VStack(alignment: .leading, spacing: 24) {
+                    Text("Cleannnn").font(.headline).tracking(1)
+                    Spacer()
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 56, weight: .ultraLight))
+                        .foregroundStyle(TidyStyle.gold)
+                        .padding(.bottom, 12)
+                    Text(AppLocalization.text("perm_title", comment: ""))
+                        .font(.system(size: 32, weight: .light))
+                    Text(AppLocalization.text("perm_body", comment: ""))
+                        .font(.body).lineSpacing(7)
+                        .foregroundStyle(TidyStyle.cream.opacity(0.55))
+                    Spacer()
+                    Button(AppLocalization.text("perm_button", comment: "")) { Task { await model.refreshAccess() } }
+                        .buttonStyle(TidyPrimaryButton())
+                }.padding(30).foregroundStyle(TidyStyle.cream)
                 }
-                .padding(28)
+            } else if !membership.entitlementsLoaded {
+                ZStack {
+                    TidyStyle.background.ignoresSafeArea()
+                    ProgressView(AppLocalization.text("launch_preparing", comment: ""))
+                        .tint(TidyStyle.gold).foregroundStyle(TidyStyle.cream)
+                }
             } else {
-                ReviewView(assets: model.assets, statusText: model.statusText, store: model.review, stats: model.stats, onConfirm: { ids in
+                ReviewView(assets: model.assets, store: model.review, stats: model.stats, membership: membership, onConfirm: { ids in
                     Task { await model.confirmDelete(ids) }
-                }, onPair: { showPair = true })
+                }, onUpgrade: { activeSheet = .membership }, onBackup: { activeSheet = .backup }, isCovered: activeSheet != nil || rootSheetPresented || model.preparingDeletion)
             }
         }
-        .sheet(isPresented: $showPair) { pairForm }
-        .task { await model.refreshAccess() }
+        .preferredColorScheme(.dark)
+        .sheet(item: $activeSheet, onDismiss: { rootSheetPresented = false }) { sheet in
+            switch sheet {
+            case .membership: MembershipSheet(membership: membership)
+            case .backup: BackupSheet(store: backup, assets: model.assets)
+            }
+        }
+        .onChange(of: activeSheet) { sheet in
+            if sheet != nil { rootSheetPresented = true }
+        }
+        .overlay {
+            if model.preparingDeletion {
+                ZStack {
+                    Color.black.opacity(0.35).ignoresSafeArea()
+                    ProgressView(model.deletionProgress)
+                        .tint(TidyStyle.gold)
+                        .foregroundStyle(TidyStyle.cream)
+                        .padding(24)
+                        .background(TidyStyle.surface, in: RoundedRectangle(cornerRadius: 22))
+                }
+            }
+        }
+        .modifier(DeletionSuccessFeedback(model: model))
+        .alert(AppLocalization.text("delete_failed", comment: ""), isPresented: Binding(
+            get: { !model.deleteError.isEmpty },
+            set: { if !$0 { model.deleteError = "" } }
+        )) {
+            Button(AppLocalization.text("guide_ok", comment: "")) { model.deleteError = "" }
+        } message: {
+            Text(model.deleteError)
+        }
+        .task {
+            await model.refreshAccess()
+            await membership.refreshEntitlements()
+        }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { Task { await model.sync() } }
-        }
-        .onReceive(model.client.$discoveredHost) { host in
-            if model.host.isEmpty, let host { model.host = host }
-        }
-        .task { model.client.startDiscovery() }
-    }
-
-    private var pairForm: some View {
-        NavigationView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(NSLocalizedString("pair_body", comment: ""))
-                    .foregroundStyle(.secondary)
-                TextField(NSLocalizedString("pair_host", comment: ""), text: $model.host)
-                    .textFieldStyle(.roundedBorder)
-                TextField(NSLocalizedString("pair_pin", comment: ""), text: $model.pin)
-                    .textFieldStyle(.roundedBorder)
-                    .keyboardType(.numberPad)
-                Button(NSLocalizedString("pair_button", comment: "")) { Task { await model.pair() } }
-                    .buttonStyle(.borderedProminent)
-                if !model.message.isEmpty { Text(model.message).foregroundStyle(.red) }
-                Spacer()
+            if phase == .background { model.review.flush(); backup.cancel() }
+            if phase == .active {
+                membership.refreshAllowance()
+                Task { await membership.refreshEntitlements() }
             }
-            .padding(24)
-            .navigationTitle(NSLocalizedString("pair_title", comment: ""))
-            .navigationBarTitleDisplayMode(.inline)
         }
+        .onChange(of: membership.hasPro) { active in
+            if active, activeSheet == .membership { activeSheet = nil }
+        }
+        .environment(\.backupStatus, backup.statusSnapshot)
     }
 }
